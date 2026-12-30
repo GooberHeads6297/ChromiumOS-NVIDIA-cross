@@ -1,0 +1,15 @@
+# Keep local-only and vendor files out of git archive exports.
+/vendor/ export-ignore
+/safety/machine.local.conf export-ignore
+/overlay/overlay-nvidia-generic/sys-firmware/amdgpu-raphael-firmware/files/*.bin export-ignore
+*.rom export-ignore
+*.rom.sha256 export-ignore
+/thermal-*.csv export-ignore
+/nvidia-debug.log export-ignore
+/drm-addfb.log export-ignore
+/gbm-compat.log export-ignore
+/nvidia-auto-debug-upstart.log export-ignore
+/nvidia-gui-bringup.log export-ignore
+/disable-gaia.log export-ignore
+/chrome.log export-ignore
+/chrome-capture-*.txt export-ignore

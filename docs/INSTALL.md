@@ -125,7 +125,7 @@ board, which is the one actually designed for generic desktop PCs. Our overlay m
 `amd64-generic`, so that is a change rather than a flag — but it is the next thing to try,
 not a dead end.
 
-Note `cros_sdk` refuses to run as root and everything here runs as `gooberheads`, not
+Note `cros_sdk` refuses to run as root. Run the build as your normal user, not
 under `sudo`. The `cros` CLI enters the chroot itself; you never do it manually.
 
 The image type is `test` with `--no-enable-rootfs-verification`, which gives you SSH, a

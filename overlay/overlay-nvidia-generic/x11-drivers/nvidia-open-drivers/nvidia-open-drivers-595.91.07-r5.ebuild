@@ -28,10 +28,10 @@ RDEPEND="
 
 S="${WORKDIR}/open-gpu-kernel-modules"
 
-# Where the board's kernel source and build output live inside the sysroot. These are
-# the values most likely to need adjusting against a fresh checkout, so they are named
-# once here instead of being scattered through the phases.
-kernel_src_dir() {
+# Where the board's prepared kernel output lives inside the sysroot. ChromeOS points
+# /usr/src/linux at the O= tree, not at the v6.12 source checkout. The build script
+# resolves the real source headers from that output tree.
+kernel_out_dir() {
 	local d
 	for d in \
 		"${SYSROOT}/usr/src/linux" \
@@ -40,6 +40,26 @@ kernel_src_dir() {
 		[[ -d ${d} ]] && { echo "${d}"; return 0; }
 	done
 	return 1
+}
+
+# The running kernel looks in /lib/modules/$(uname -r), which is the versioned
+# release string. basename of KERNEL_OUT is "linux" because ChromeOS installs the
+# prepared tree at /usr/src/linux, and modules dropped there are invisible to
+# modprobe.
+kernel_release() {
+	local out=$1 kv="" d
+	if [[ -r ${out}/include/config/kernel.release ]]; then
+		kv=$(<"${out}/include/config/kernel.release")
+	elif [[ -r ${out}/include/generated/utsrelease.h ]]; then
+		kv=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "${out}/include/generated/utsrelease.h")
+	fi
+	if [[ -z ${kv} ]]; then
+		for d in "${SYSROOT}/lib/modules/"[0-9]*; do
+			[[ -d ${d} ]] && { kv=$(basename "${d}"); break; }
+		done
+	fi
+	[[ -n ${kv} ]] || die "cannot determine kernel release from ${out}"
+	echo "${kv}"
 }
 
 src_unpack() {
@@ -64,13 +84,15 @@ src_unpack() {
 }
 
 src_configure() {
-	KERNEL_SRC=$(kernel_src_dir) || die "cannot locate kernel source in ${SYSROOT}/usr/src"
-	KERNEL_OUT="${KERNEL_SRC}"
-	einfo "kernel source: ${KERNEL_SRC}"
+	KERNEL_OUT=$(kernel_out_dir) || die "cannot locate kernel output in ${SYSROOT}/usr/src"
+	KERNEL_SRC="${KERNEL_OUT}"
+	einfo "kernel output: ${KERNEL_OUT}"
 
 	# Fail early and legibly on the hardening options that reject out-of-tree modules,
 	# rather than after a long compile with an inscrutable link error.
-	"${FILESDIR}/build-nvidia-modules.sh" --probe --kernel-src "${KERNEL_SRC}" \
+	"${FILESDIR}/build-nvidia-modules.sh" --probe \
+		--kernel-src "${KERNEL_SRC}" \
+		--kernel-out "${KERNEL_OUT}" \
 		|| die "kernel config rejects out-of-tree modules.
 		Apply patches/kernel/nvidia-generic-module-support.config to the board kernel.
 		See docs/architecture.md for why each option matters."
@@ -90,9 +112,11 @@ src_compile() {
 }
 
 src_install() {
-	local kv modules_dir
-	kv=$(basename "${KERNEL_SRC}")
+	local kv modules_dir kernel_out
+	kernel_out=$(kernel_out_dir) || die "cannot locate kernel output in ${SYSROOT}/usr/src"
+	kv=$(kernel_release "${kernel_out}")
 	modules_dir="/lib/modules/${kv}/extra"
+	einfo "installing NVIDIA modules into ${modules_dir}"
 
 	insinto "${modules_dir}"
 	local m
@@ -108,7 +132,7 @@ src_install() {
 	insinto /etc/modprobe.d
 	doins "${FILESDIR}/nvidia.conf"
 
-	# RTX KMS, no NVIDIA fbcon (fbdev=0) so Ash can drmSetMaster.
+	# Recovery: driver loads, KMS stays off so the firmware console survives.
 	newins "${FILESDIR}/nvidia-modeset.conf" nvidia-modeset.conf
 
 	# Device nodes. ChromeOS has no nvidia-modprobe running as root at login, so the
@@ -120,13 +144,13 @@ src_install() {
 pkg_postinst() {
 	elog "NVIDIA open kernel modules ${PV} installed."
 	elog ""
-	elog "Modesetting is ENABLED (/etc/modprobe.d/nvidia-modeset.conf):"
-	elog "    options nvidia-drm modeset=1 fbdev=0"
-	elog "Plug the GUI monitor into the RTX. iGPU/amdgpu stays loaded for recovery."
+	elog "Modesetting is OFF (/etc/modprobe.d/nvidia-modeset.conf):"
+	elog "    options nvidia-drm modeset=0 fbdev=0"
+	elog "Keep the monitor on the same port that showed GRUB."
 	elog ""
 	elog "Driver + iGPU gate:"
 	elog "    lspci -k | grep -A3 10de:2705    # driver in use should be 'nvidia'"
 	elog "    lspci -k | grep -A3 1002:164e    # iGPU should be 'amdgpu'"
-	elog "    cat /sys/module/nvidia_drm/parameters/modeset   # expect Y or 1"
+	elog "    cat /sys/module/nvidia_drm/parameters/modeset   # expect N or 0"
 	elog "    nvidia-smi                       # should report the 4070 Ti SUPER"
 }

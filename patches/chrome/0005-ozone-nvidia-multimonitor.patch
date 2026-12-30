@@ -1,0 +1,271 @@
+diff --git a/ui/ozone/platform/drm/common/drm_util.cc b/ui/ozone/platform/drm/common/drm_util.cc
+index 2b08b35ddc5bb..5784a418743d6 100644
+--- a/ui/ozone/platform/drm/common/drm_util.cc
++++ b/ui/ozone/platform/drm/common/drm_util.cc
+@@ -7,6 +7,7 @@
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
+ #include <stdint.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <sys/mman.h>
+ #include <xf86drm.h>
+@@ -24,6 +25,7 @@
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/flat_map.h"
++#include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -46,6 +48,24 @@ namespace {
+ static const size_t kDefaultCursorWidth = 64;
+ static const size_t kDefaultCursorHeight = 64;
+ 
++uint32_t ReadSavedPrimaryConnectorId() {
++  std::string contents;
++  if (!base::ReadFileToString(
++          base::FilePath("/usr/local/tmp/drm-modeset-target"), &contents)) {
++    return 0;
++  }
++  uint32_t connector = 0;
++  for (const auto& line : base::SplitString(
++           contents, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    unsigned value = 0;
++    if (sscanf(line.c_str(), "connector=%u", &value) == 1) {
++      connector = value;
++      break;
++    }
++  }
++  return connector;
++}
++
+ bool IsCrtcInUse(
+     uint32_t crtc,
+     const std::vector<std::unique_ptr<HardwareDisplayControllerInfo>>&
+@@ -668,6 +688,9 @@ GetDisplayInfosAndInvalidCrtcs(const DrmWrapper& drm) {
+ 
+   std::vector<ScopedDrmConnectorPtr> connectors;
+   std::vector<drmModeConnector*> available_connectors;
++  const std::optional<std::string> driver = drm.GetDriverName();
++  const bool nvidia_drm =
++      driver.has_value() && (*driver == "nvidia-drm" || *driver == "nvidia");
+   const size_t count_connectors = resources->count_connectors;
+   for (size_t i = 0; i < count_connectors; ++i) {
+     if (i >= kMaxDrmConnectors) {
+@@ -690,9 +713,27 @@ GetDisplayInfosAndInvalidCrtcs(const DrmWrapper& drm) {
+       continue;
+     }
+ 
+-    if (connector->connection == DRM_MODE_CONNECTED) {
++    // nvidia-drm often reports connection=0 to Chrome while the panel is lit
++    // (modes + encoder still present). Treat modes>0 as connected so Ash can
++    // build a DisplaySnapshot and CommitModeset → SchedulePageFlip.
++    const bool treat_as_connected =
++        connector->connection == DRM_MODE_CONNECTED ||
++        (nvidia_drm && connector->count_modes > 0);
++    if (treat_as_connected) {
+       if (connector->count_modes != 0) {
++        if (connector->connection != DRM_MODE_CONNECTED) {
++          LOG(WARNING) << "[CONNECTOR:" << connector->connector_id
++                       << "] nvidia-drm: treating modes>0 as connected "
++                       << "(kernel connection=" << connector->connection
++                       << ")";
++        }
+         available_connectors.push_back(connector.get());
++        LOG(WARNING) << "[CONNECTOR:" << connector->connector_id
++                     << "] available modes=" << connector->count_modes
++                     << " encoder=" << connector->encoder_id
++                     << " native="
++                     << UNSAFE_TODO(connector->modes[0]).hdisplay << "x"
++                     << UNSAFE_TODO(connector->modes[0]).vdisplay;
+       } else {
+         LOG(WARNING) << "[CONNECTOR:" << connector->connector_id
+                      << "] is connected but has no modes. Connector ignored.";
+@@ -732,8 +773,37 @@ GetDisplayInfosAndInvalidCrtcs(const DrmWrapper& drm) {
+     uint32_t best_crtc, connected_crtc;
+     std::tie(best_crtc, connected_crtc) =
+         GetCrtcs(drm, c, resources.get(), displays, planes);
+-    if (!best_crtc)
++    if (!best_crtc && nvidia_drm) {
++      // nvidia-drm can report encoder_id=0 even when the connector has modes.
++      // Fall back to any unused CRTC that one of the connector's encoders can
++      // drive so a second monitor is not dropped.
++      for (int i = 0; i < c->count_encoders && !best_crtc; ++i) {
++        ScopedDrmEncoderPtr encoder =
++            drm.GetEncoder(UNSAFE_TODO(c->encoders[i]));
++        if (!encoder)
++          continue;
++        if (!c->encoder_id)
++          c->encoder_id = encoder->encoder_id;
++        for (int j = 0; j < resources->count_crtcs; ++j) {
++          const int crtc_bit = 1 << j;
++          if (!(encoder->possible_crtcs & crtc_bit) ||
++              IsCrtcInUse(UNSAFE_TODO(resources->crtcs[j]), displays)) {
++            continue;
++          }
++          best_crtc = UNSAFE_TODO(resources->crtcs[j]);
++          break;
++        }
++      }
++      if (best_crtc) {
++        LOG(WARNING) << "[CONNECTOR:" << c->connector_id
++                     << "] nvidia-drm: assigned fallback CRTC " << best_crtc;
++      }
++    }
++    if (!best_crtc) {
++      LOG(WARNING) << "[CONNECTOR:" << c->connector_id
++                   << "] has modes but no usable CRTC. Connector ignored.";
+       continue;
++    }
+ 
+     // If the currently connected CRTC isn't the best CRTC for the connector,
+     // add the CRTC to the list of Invalid CRTCs.
+@@ -774,6 +844,21 @@ GetDisplayInfosAndInvalidCrtcs(const DrmWrapper& drm) {
+         std::move(edid_parser), std::move(tile_property)));
+   }
+ 
++  const uint32_t saved_primary = ReadSavedPrimaryConnectorId();
++  if (saved_primary && displays.size() > 1) {
++    std::stable_sort(
++        displays.begin(), displays.end(),
++        [saved_primary](
++            const std::unique_ptr<HardwareDisplayControllerInfo>& a,
++            const std::unique_ptr<HardwareDisplayControllerInfo>& b) {
++          const bool a_primary = a->connector()->connector_id == saved_primary;
++          const bool b_primary = b->connector()->connector_id == saved_primary;
++          return a_primary && !b_primary;
++        });
++  }
++  LOG(WARNING) << "nvidia-generic: exposing " << displays.size()
++               << " display controller(s)";
++
+   return std::make_pair(std::move(displays), std::move(invalid_crtcs));
+ }
+ 
+@@ -1268,8 +1353,9 @@ std::vector<const char*> GetPreferredDrmDrivers() {
+     return {"radeon"};
+   }
+ 
+-  // Default order.
+-  return {"i915", "amdgpu", "virtio_gpu"};
++  // nvidia-generic: discrete NVIDIA must win over the iGPU recovery console.
++  // Upstream prefers i915/amdgpu, which pins Ash to Raphael on this board.
++  return {"nvidia-drm", "nvidia", "i915", "amdgpu", "virtio_gpu"};
+ }
+ 
+ void ConsolidateTiledDisplayInfo(
+diff --git a/ui/ozone/platform/drm/host/drm_display_host_manager.cc b/ui/ozone/platform/drm/host/drm_display_host_manager.cc
+index cc2520526c5e1..cc0088fc72e4e 100644
+--- a/ui/ozone/platform/drm/host/drm_display_host_manager.cc
++++ b/ui/ozone/platform/drm/host/drm_display_host_manager.cc
+@@ -7,6 +7,7 @@
+ #include <fcntl.h>
+ #include <stddef.h>
+ #include <xf86drm.h>
++#include <xf86drmMode.h>
+ 
+ #include <array>
+ #include <memory>
+@@ -219,8 +220,34 @@ void OpenDeviceAsync(const base::FilePath& device_path,
+ struct DisplayCard {
+   base::FilePath path;
+   std::optional<std::string> driver;
++  bool connected = false;
+ };
+ 
++bool ConnectorIsConnected(int fd) {
++  drmModeRes* resources = drmModeGetResources(fd);
++  if (!resources) {
++    return false;
++  }
++  bool connected = false;
++  for (int i = 0; i < resources->count_connectors; ++i) {
++    drmModeConnector* connector =
++        drmModeGetConnector(fd, resources->connectors[i]);
++    if (!connector) {
++      continue;
++    }
++    if (connector->connection == DRM_MODE_CONNECTED ||
++        connector->count_modes > 0) {
++      connected = true;
++    }
++    drmModeFreeConnector(connector);
++    if (connected) {
++      break;
++    }
++  }
++  drmModeFreeResources(resources);
++  return connected;
++}
++
+ std::vector<DisplayCard> GetValidDisplayCards() {
+   std::vector<DisplayCard> cards;
+ 
+@@ -248,14 +275,36 @@ std::vector<DisplayCard> GetValidDisplayCards() {
+     VPLOG_IF(1, ret) << "Failed to get DRM resources for '" << card_path << "'";
+ 
+     if (ret == 0 && res.count_crtcs > 0) {
+-      cards.push_back(
+-          {base::FilePath(card_path), GetDrmDriverNameFromFd(fd.get())});
++      cards.push_back({base::FilePath(card_path), GetDrmDriverNameFromFd(fd.get()),
++                       ConnectorIsConnected(fd.get())});
+     }
+   }
+ 
+   return cards;
+ }
+ 
++base::FilePath PickDisplayCard(const std::vector<DisplayCard>& cards,
++                               bool require_connected) {
++  const auto preferred_drivers = GetPreferredDrmDrivers();
++  for (const auto* preferred_driver : preferred_drivers) {
++    for (const auto& card : cards) {
++      if (require_connected && !card.connected) {
++        continue;
++      }
++      if (card.driver == preferred_driver) {
++        return card.path;
++      }
++    }
++  }
++  for (const auto& card : cards) {
++    if (require_connected && !card.connected) {
++      continue;
++    }
++    return card.path;
++  }
++  return base::FilePath();
++}
++
+ base::FilePath GetPrimaryDisplayCardPath() {
+   // The kernel might not have the DRM driver ready yet. This can happen when
+   // the DRM driver binding has been deferred, waiting on dependencies to be
+@@ -264,18 +313,16 @@ base::FilePath GetPrimaryDisplayCardPath() {
+   for (int i = 0; i < 10; ++i) {
+     std::vector<DisplayCard> cards = GetValidDisplayCards();
+ 
+-    // Find the card with the most preferred driver.
+-    const auto preferred_drivers = GetPreferredDrmDrivers();
+-    for (const auto* preferred_driver : preferred_drivers) {
+-      for (const auto& card : cards) {
+-        if (card.driver == preferred_driver)
+-          return card.path;
+-      }
++    // Prefer a GPU that actually has a monitor. Otherwise amdgpu wins on this
++    // board (Raphael always has CRTCs) and Ash never scanouts on nvidia-drm.
++    base::FilePath path = PickDisplayCard(cards, /*require_connected=*/true);
++    if (!path.empty()) {
++      return path;
++    }
++    path = PickDisplayCard(cards, /*require_connected=*/false);
++    if (!path.empty()) {
++      return path;
+     }
+-
+-    // Fall back to the first usable card.
+-    if (!cards.empty())
+-      return cards[0].path;
+ 
+     // If no card is ready, sleep and try again.
+     usleep(kDriverReadySleepMs * 1000);

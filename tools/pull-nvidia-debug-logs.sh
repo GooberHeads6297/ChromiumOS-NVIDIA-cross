@@ -92,7 +92,7 @@ else
 fi
 
 for name in drm-addfb.log gbm-compat.log nvidia-auto-debug-upstart.log \
-            nvidia-gui-bringup.log disable-gaia.log chrome.log; do
+            nvidia-gui-bringup.log nvidia-bootlog.log disable-gaia.log chrome.log; do
   BESTF=""
   BESTMT=0
   BESTSZ=0
@@ -125,7 +125,7 @@ for n in "${NOTES[@]:-}"; do
 done
 
 for f in nvidia-debug.log drm-addfb.log gbm-compat.log nvidia-auto-debug-upstart.log \
-         nvidia-gui-bringup.log disable-gaia.log chrome.log; do
+         nvidia-gui-bringup.log nvidia-bootlog.log disable-gaia.log chrome.log; do
   [ -f "${REPO_ROOT}/$f" ] || continue
   chown --reference="${REPO_ROOT}/tools/pull-nvidia-debug-logs.sh" "${REPO_ROOT}/$f" 2>/dev/null || true
 done

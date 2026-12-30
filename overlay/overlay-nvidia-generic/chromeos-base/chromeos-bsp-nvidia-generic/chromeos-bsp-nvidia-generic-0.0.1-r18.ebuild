@@ -51,11 +51,10 @@ src_install() {
 
 	insinto /etc/modprobe.d
 	doins "${FILESDIR}/zz-nvidia-generic-modeset.conf"
-	doins "${FILESDIR}/zz-nvidia-generic-blacklist-simpledrm.conf"
 }
 
 pkg_postinst() {
-	elog "nvidia-generic BSP: fbdev=1, simpledrm blacklisted, fbcon master released"
+	elog "nvidia-generic BSP: recovery console, nvidia-drm modeset=0, simpledrm kept"
 	elog "before ui, DRM/NVIDIA nodes forced to 0666 for bring-up."
 	elog "Diagnose GBM with: nvidia-gbm-probe"
 	elog "Dump connectors with: nvidia-drm-dump"

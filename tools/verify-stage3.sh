@@ -81,7 +81,7 @@ if [ -n "$mg" ]; then
         ok "minigbm contains the nvidia-drm backend ($(basename "$mg"))"
     else
         bad "minigbm has no nvidia-drm backend string.
-          Stock r809 was emerged; need overlay media-libs/minigbm-0.0.1-r810."
+          Stock minigbm was emerged; need overlay media-libs/minigbm-0.0.1-r823."
     fi
 else
     note "could not locate libminigbm/libgbm to inspect"
@@ -105,8 +105,15 @@ for l in libnvidia-egl-gbm.so.1 libEGL_nvidia.so.0 libnvidia-allocator.so.1; do
 done
 
 gbm_backend="$(find /usr/lib64/gbm /usr/lib/gbm -name 'nvidia-drm_gbm.so' -print -quit 2>/dev/null)"
-[ -n "$gbm_backend" ] && ok "GBM backend linked at ${gbm_backend}" \
-                      || bad "no nvidia-drm_gbm.so in the GBM backend directory"
+if [ -n "$gbm_backend" ]; then
+    gbm_target="$(readlink -f "$gbm_backend" 2>/dev/null || true)"
+    case "$gbm_target" in
+        *libnvidia-allocator.so*) ok "GBM backend ${gbm_backend} -> ${gbm_target}" ;;
+        *) bad "GBM backend ${gbm_backend} -> ${gbm_target:-?} (need libnvidia-allocator)" ;;
+    esac
+else
+    bad "no nvidia-drm_gbm.so in the GBM backend directory"
+fi
 
 # ---------------------------------------------------------------------------
 hdr "5. Is Chrome actually using the GPU? (the important bit)"

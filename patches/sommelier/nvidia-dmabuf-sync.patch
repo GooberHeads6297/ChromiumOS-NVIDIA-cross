@@ -1,0 +1,54 @@
+diff --git a/vm_tools/sommelier/compositor/sommelier-dmabuf-sync.cc b/vm_tools/sommelier/compositor/sommelier-dmabuf-sync.cc
+index 8a7907b3b9..9d305365ad 100644
+--- a/vm_tools/sommelier/compositor/sommelier-dmabuf-sync.cc
++++ b/vm_tools/sommelier/compositor/sommelier-dmabuf-sync.cc
+@@ -129,6 +129,18 @@ void sl_dmabuf_sync(struct sl_context* ctx, struct sl_sync_point* sync_point) {
+     return;
+   }
+ 
++  // EXPORT_SYNC_FILE can fail on older drivers. DMA_BUF_IOCTL_SYNC waits for
++  // the same read readiness when the exporter implements the classic ioctl.
++  {
++    struct dma_buf_sync sync = {};
++    sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
++    if (sl_ioctl(sync_point->fd, DMA_BUF_IOCTL_SYNC, &sync) == 0) {
++      sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++      sl_ioctl(sync_point->fd, DMA_BUF_IOCTL_SYNC, &sync);
++      return;
++    }
++  }
++
+   // Fallback to waiting on a virtgpu buffer's implicit fence.
+   //
+   // First imports the prime fd to a gem handle. This will fail if this
+diff --git a/vm_tools/sommelier/compositor/sommelier-linux-dmabuf.cc b/vm_tools/sommelier/compositor/sommelier-linux-dmabuf.cc
+index 44c37ad758..9e5a04b8c2 100644
+--- a/vm_tools/sommelier/compositor/sommelier-linux-dmabuf.cc
++++ b/vm_tools/sommelier/compositor/sommelier-linux-dmabuf.cc
+@@ -95,9 +95,16 @@ struct sl_host_buffer* sl_linux_dmabuf_create_host_buffer(
+       sl_create_host_buffer(ctx, client, buffer_id, buffer_proxy,
+                             create_info->width, create_info->height, true);
+ 
+-  if (create_info->is_virtgpu_buffer) {
++  if (create_info->dmabuf_fd >= 0) {
++    // virtgpu is not the only device that needs an explicit wait. NVIDIA has
++    // no implicit dma-buf sync, and a compositor without
++    // zwp_linux_explicit_synchronization_v1 will otherwise sample the buffer
++    // while the GPU is still drawing.
+     host_buffer->sync_point = sl_sync_point_create(create_info->dmabuf_fd);
+     host_buffer->sync_point->sync = sl_dmabuf_sync;
++  }
++
++  if (create_info->is_virtgpu_buffer) {
+     host_buffer->shm_format =
+         sl_shm_format_from_drm_format(create_info->format);
+ 
+@@ -135,8 +142,6 @@ struct sl_host_buffer* sl_linux_dmabuf_create_host_buffer(
+       // by setting the host_surface contents_shm_mmap to nullptr.
+       host_buffer->shm_mmap->buffer_resource = host_buffer->resource;
+     }
+-  } else if (create_info->dmabuf_fd >= 0) {
+-    close(create_info->dmabuf_fd);
+   }
+ 
+   return host_buffer;

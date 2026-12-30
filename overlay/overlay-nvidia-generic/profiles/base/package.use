@@ -5,3 +5,6 @@
 # We want the split used by every real AMD board: mesa-amd for GL/EGL (radeonsi),
 # mesa-radv for the Vulkan ICD. So pin mesa-amd to -vulkan.
 media-libs/mesa-amd -vulkan
+
+# Desktop crosh needs new_privs so the local user can run sudo.
+chromeos-base/chromeos-login login_enable_crosh_sudo

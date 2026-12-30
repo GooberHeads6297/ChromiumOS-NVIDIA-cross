@@ -1,0 +1,104 @@
+diff --git a/components/exo/buffer.cc b/components/exo/buffer.cc
+index d8ea580c78d4c..16cbcfe115f08 100644
+--- a/components/exo/buffer.cc
++++ b/components/exo/buffer.cc
+@@ -523,19 +523,28 @@ void Buffer::Texture::WaitForRelease() {
+     return;
+   }
+ 
+-  base::OnceClosure callback = std::move(release_callback_);
+-
+   if (context_provider_) {
+     TRACE_EVENT0("exo", "Buffer::Texture::WaitForQueryResult");
+ 
+-    // We need to wait for the result to be available. Getting the result of
+-    // the query implies waiting for it to become available. The actual result
+-    // is unimportant and also not well defined.
+-    unsigned result = 0;
++    // Poll first so a late NVIDIA fence cannot block the Ash UI thread.
++    unsigned available = 0;
+     gpu::raster::RasterInterface* ri = context_provider_->RasterInterface();
++    ri->GetQueryObjectuivEXT(query_id_, GL_QUERY_RESULT_AVAILABLE_EXT,
++                             &available);
++    if (!available) {
++      wait_for_release_pending_ = true;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&Buffer::Texture::WaitForRelease,
++                         weak_ptr_factory_.GetWeakPtr()),
++          wait_for_release_delay_);
++      return;
++    }
++    unsigned result = 0;
+     ri->GetQueryObjectuivEXT(query_id_, GL_QUERY_RESULT_EXT, &result);
+   }
+ 
++  base::OnceClosure callback = std::move(release_callback_);
+   std::move(callback).Run();
+ }
+ 
+diff --git a/components/exo/pointer.cc b/components/exo/pointer.cc
+index d0ef2da55b1a3..547e1bb9c4e7e 100644
+--- a/components/exo/pointer.cc
++++ b/components/exo/pointer.cc
+@@ -613,7 +613,11 @@ void Pointer::OnMouseEvent(ui::MouseEvent* event) {
+     // sent yet. We need to check location here as mouse movement can generate
+     // both "moved" and "entered" events but OnPointerMotion should only be
+     // called if location changed since OnPointerEnter was called.
+-    if (!CheckIfSameLocation(event->IsSynthesized(), location_in_root,
++    const bool captured_relative_motion =
++        capture_window_ && event->IsMouseEvent() &&
++        !event->movement().IsZero();
++    if (captured_relative_motion ||
++        !CheckIfSameLocation(event->IsSynthesized(), location_in_root,
+                              location_in_target)) {
+       bool ignore_motion = false;
+       if (expected_next_mouse_location_) {
+@@ -629,9 +633,12 @@ void Pointer::OnMouseEvent(ui::MouseEvent* event) {
+           ignore_motion = true;
+         }
+       }
++      std::optional<gfx::Vector2dF> motion = ordinal_motion;
++      if (!motion.has_value() && captured_relative_motion)
++        motion = event->movement();
+       needs_frame |= !ignore_motion &&
+                      HandleRelativePointerMotion(
+-                         event->time_stamp(), location_in_root, ordinal_motion);
++                         event->time_stamp(), location_in_root, motion);
+       if (capture_window_) {
+         if (ShouldMoveToCenter())
+           MoveCursorToCenterOfActiveDisplay();
+@@ -1150,6 +1157,15 @@ bool Pointer::HandleRelativePointerMotion(
+     return false;
+ 
+   gfx::Vector2dF delta = location_in_root - location_in_root_;
++  // Absolute location stops changing once the cursor is clamped at a display
++  // edge, including the hidden shelf edge. Keep using the raw motion so a
++  // captured game can still look down.
++  if (capture_window_ && ordinal_motion.has_value() &&
++      !ordinal_motion->IsZero()) {
++    delta = *ordinal_motion;
++  } else if (capture_window_ && delta.IsZero()) {
++    return false;
++  }
+   relative_pointer_delegate_->OnPointerRelativeMotion(
+       time_stamp, delta,
+       ordinal_motion.has_value() ? ordinal_motion.value() : delta);
+diff --git a/components/exo/shell_surface_base.cc b/components/exo/shell_surface_base.cc
+index 52566acc0d7c8..15d52fd97d086 100644
+--- a/components/exo/shell_surface_base.cc
++++ b/components/exo/shell_surface_base.cc
+@@ -2503,6 +2503,13 @@ void ShellSurfaceBase::CommitWidget() {
+ 
+   // Don't show yet if the shell surface doesn't have content.
+   bool should_show = !host_window()->bounds().IsEmpty();
++  // Steam hover menus first map as 2x1 placeholders. Realizing those as Ash
++  // popups stalls presentation. Keep them hidden until they resize.
++  if (is_popup_ &&
++      (host_window()->bounds().width() <= 2 ||
++       host_window()->bounds().height() <= 2)) {
++    should_show = false;
++  }
+ 
+   // Do not layout the window if the position should not be controlled by window
+   // manager. (popup, emulating x11 override direct, or requested not to move)

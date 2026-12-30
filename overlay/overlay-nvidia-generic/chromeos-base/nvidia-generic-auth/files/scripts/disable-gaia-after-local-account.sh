@@ -75,8 +75,8 @@ if status ui 2>/dev/null | grep -q start/running; then
   log "restarting ui for Local State / gaia flags"
   stop ui 2>/dev/null || true
   sleep 1
-  start ui 2>/dev/null || true
 fi
+start ui 2>/dev/null || true
 
 log "done"
 exit 0

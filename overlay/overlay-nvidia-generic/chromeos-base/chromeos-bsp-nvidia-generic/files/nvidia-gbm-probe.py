@@ -91,7 +91,74 @@ def minigbm_backends():
     return "no libminigbm found"
 
 
+def mesa_format_probe():
+    """Call the same GBM path Chrome uses after Found Gbm Device.
+
+    Chrome asks gbm_device_is_format_supported(..., GBM_BO_USE_TEXTURING).
+    On ChromeOS that flag is 1<<5, which Mesa/NVIDIA treat as PROTECTED.
+    Run in this process so a SIGSEGV is visible as a non-zero bootlog status.
+    """
+    os.environ.setdefault("GBM_BACKENDS_PATH", "/usr/lib64/gbm")
+    os.environ.setdefault("MESA_GBM_LIB", "/usr/lib64/libgbm-mesa.so.1")
+    os.environ.setdefault("LD_LIBRARY_PATH", "/usr/lib64")
+    try:
+        gbm = ctypes.CDLL("/usr/lib64/libgbm.so.1")
+    except OSError as exc:
+        return "libgbm load failed: %s" % exc
+
+    gbm.gbm_create_device.restype = ctypes.c_void_p
+    gbm.gbm_create_device.argtypes = [ctypes.c_int]
+    gbm.gbm_device_is_format_supported.restype = ctypes.c_int
+    gbm.gbm_device_is_format_supported.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+    gbm.gbm_device_destroy.argtypes = [ctypes.c_void_p]
+    gbm.gbm_device_get_backend_name.restype = ctypes.c_char_p
+    gbm.gbm_device_get_backend_name.argtypes = [ctypes.c_void_p]
+
+    lines = []
+    # DRM_FORMAT_XRGB8888, ChromeOS GBM_BO_USE_TEXTURING
+    fourcc_xr24 = 0x34325258
+    cros_texturing = 1 << 5
+    for path in sorted(glob.glob("/dev/dri/renderD*")):
+        driver = driver_of(os.path.basename(path))
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as exc:
+            lines.append("%s open: %s" % (path, exc.strerror))
+            continue
+        try:
+            print("%s driver=%s create..." % (path, driver), flush=True)
+            if driver != "nvidia":
+                print("%s skip non-NVIDIA GBM create" % path, flush=True)
+                lines.append("%s driver=%s gbm_create_device: skipped" % (path, driver))
+                continue
+            dev = gbm.gbm_create_device(fd)
+            if not dev:
+                lines.append("%s driver=%s gbm_create_device: NULL" % (path, driver))
+                continue
+            name = gbm.gbm_device_get_backend_name(dev)
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", "replace")
+            print("%s backend=%s" % (path, name), flush=True)
+            ok = gbm.gbm_device_is_format_supported(dev, fourcc_xr24, cros_texturing)
+            print("%s XR24 TEXTURING -> %s" % (path, ok), flush=True)
+            print("%s destroy..." % path, flush=True)
+            gbm.gbm_device_destroy(dev)
+            print("%s destroy done" % path, flush=True)
+            lines.append(
+                "%s driver=%s backend=%s create=%s XR24 TEXTURING -> %s destroy=OK"
+                % (path, driver, name, hex(dev), ok))
+        finally:
+            os.close(fd)
+    return "\n".join(lines) if lines else "no render nodes"
+
+
 def main():
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+        sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
     nodes = sorted(glob.glob("/dev/dri/card*") + glob.glob("/dev/dri/renderD*"))
     if not nodes:
         print("no /dev/dri nodes; nvidia-drm modeset=1 not loaded?")
@@ -104,6 +171,9 @@ def main():
 
     print()
     print(minigbm_backends())
+    print()
+    print("=== mesa/shim format probe ===")
+    print(mesa_format_probe())
     print()
     print("With CREATE_DUMB OK and the backend PRESENT, allocation is not the")
     print("blocker. Look at what Chrome does with it next:")

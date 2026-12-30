@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ash/exo/chrome_security_delegate.cc b/chrome/browser/ash/exo/chrome_security_delegate.cc
+--- a/chrome/browser/ash/exo/chrome_security_delegate.cc
++++ b/chrome/browser/ash/exo/chrome_security_delegate.cc
+@@ -316,7 +316,16 @@ bool ChromeSecurityDelegate::CanSelfActivate(aura::Window* window) const {
+ bool ChromeSecurityDelegate::CanLockPointer(aura::Window* window) const {
+   // TODO(b/200896773): Move this out from exo's default security delegate
+   // define in client's security delegates.
+-  return ash::IsArcWindow(window);
++  if (ash::IsArcWindow(window))
++    return true;
++  // Steam runs sommelier against the default wayland-0 server. Those windows
++  // use guest_os application IDs and need pointer lock so a game cursor cannot
++  // walk onto the other monitor or the bottom edge.
++  const std::string* app_id = exo::GetShellApplicationId(window);
++  return app_id && (app_id->find("guest_os") != std::string::npos ||
++                    app_id->find("steam") != std::string::npos ||
++                    app_id->find("Steam") != std::string::npos);
+ }
+ 
+ ChromeSecurityDelegate::SetBoundsPolicy ChromeSecurityDelegate::CanSetBounds(
+diff --git a/components/exo/shell_surface_base.cc b/components/exo/shell_surface_base.cc
+--- a/components/exo/shell_surface_base.cc
++++ b/components/exo/shell_surface_base.cc
+@@ -684,6 +684,11 @@ void ShellSurfaceBase::SetApplicationId(const char* application_id) {
+     if (startup_id_)
+       params.startup_id = *startup_id_;
+     ui::PropertyHandler& property_handler = *widget_->GetNativeWindow();
+     WMHelper::GetInstance()->PopulateAppProperties(params, property_handler);
++    if (application_id_ &&
++        application_id_->find("guest_os") != std::string::npos) {
++      widget_->GetNativeWindow()->SetProperty(
++          chromeos::kUseOverviewToExitPointerLock, true);
++    }
+   }
+   if (application_id_) {
+     GetViewAccessibility().SetChildTreeNodeAppId(*application_id_);
+@@ -1885,6 +1890,11 @@ void ShellSurfaceBase::CreateShellSurfaceWidget(
+   SetShellApplicationId(&params.init_properties_container, application_id_);
+   SetShellRootSurface(&params.init_properties_container, root_surface());
+   SetShellStartupId(&params.init_properties_container, startup_id_);
++  if (application_id_ &&
++      application_id_->find("guest_os") != std::string::npos) {
++    params.init_properties_container.SetProperty(
++        chromeos::kUseOverviewToExitPointerLock, true);
++  }
+ 
+   bool activatable = activatable_;

@@ -111,9 +111,10 @@ src_install() {
 	newins "${FILESDIR}/nvidia-egl-env.sh" nvidia-egl-env.sh
 
 	# GBM backend directory. Mesa's GBM loader looks for a backend named after the DRM
-	# driver, so libnvidia-egl-gbm is linked in as "nvidia-drm_gbm.so".
+	# driver and then dlsyms gbmint_get_backend. That entry point lives in
+	# libnvidia-allocator, not libnvidia-egl-gbm (EGL external platform only).
 	dodir "/usr/$(get_libdir)/gbm"
-	dosym "../libnvidia-egl-gbm.so.1" "/usr/$(get_libdir)/gbm/nvidia-drm_gbm.so"
+	dosym "../libnvidia-allocator.so.1" "/usr/$(get_libdir)/gbm/nvidia-drm_gbm.so"
 
 	# Chrome flags for Stage 3, installed as a reference rather than applied. Appending
 	# them to /etc/chrome_dev.conf is a deliberate step, not something a package should

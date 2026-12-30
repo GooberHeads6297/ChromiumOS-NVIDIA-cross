@@ -20,7 +20,8 @@
 #
 # Usage:
 #   build-nvidia-modules.sh --ogkm DIR --kernel-src DIR [--kernel-out DIR] [--output DIR]
-#   build-nvidia-modules.sh --probe --kernel-src DIR      # report config blockers only
+#   build-nvidia-modules.sh --probe --kernel-src DIR [--kernel-out DIR]
+#       # report config blockers only
 
 set -uo pipefail
 
@@ -51,6 +52,64 @@ log() { echo "[nvidia-modules] $*" >&2; }
 [ -n "$KSRC" ] || die "--kernel-src is required"
 [ -d "$KSRC" ] || die "kernel source not found: ${KSRC}"
 KOUT="${KOUT:-$KSRC}"
+[ -d "$KOUT" ] || die "kernel output not found: ${KOUT}"
+
+# ChromeOS installs /usr/src/linux as the kernel *output* tree (O=). That tree has
+# .config, Module.symvers and generated headers, but not include/linux/*.h.
+# NVIDIA's conftest compiles against SYSSRC/include, so pointing SYSSRC at the
+# output tree makes every 6.12 API test fail and the modules then compile against
+# pre-5.8 fallbacks (mmap_sem, missing dma_is_direct, ...).
+hostify_kernel_path() {
+    local p="$1"
+    if [ -e "$p" ]; then
+        printf '%s' "$p"
+        return 0
+    fi
+    case "$p" in
+        /mnt/host/source/*)
+            local host="${HOME}/chromiumos/${p#/mnt/host/source/}"
+            if [ -e "$host" ]; then
+                printf '%s' "$host"
+                return 0
+            fi
+            ;;
+    esac
+    printf '%s' "$p"
+}
+
+resolve_kernel_source() {
+    local cand makefile_src
+    if [ -f "${KSRC}/include/linux/mm_types.h" ]; then
+        return 0
+    fi
+    if [ -f "${KOUT}/Makefile" ]; then
+        makefile_src="$(sed -n 's/^include \(.*\)\/Makefile$/\1/p' "${KOUT}/Makefile" | head -1)"
+        makefile_src="$(hostify_kernel_path "$makefile_src")"
+        if [ -n "$makefile_src" ] && [ -f "${makefile_src}/include/linux/mm_types.h" ]; then
+            KSRC="$makefile_src"
+            return 0
+        fi
+    fi
+    for cand in \
+        /mnt/host/source/src/third_party/kernel/v6.12 \
+        "${HOME}/chromiumos/src/third_party/kernel/v6.12" \
+        "${KOUT}/source"; do
+        if [ -f "${cand}/include/linux/mm_types.h" ]; then
+            KSRC="$cand"
+            return 0
+        fi
+    done
+    die "kernel source headers not found for output ${KOUT}.
+       Looked for include/linux/mm_types.h under ${KSRC} and the O= Makefile source."
+}
+
+resolve_kernel_source
+[ -f "${KSRC}/include/linux/mm_types.h" ] || die "resolved kernel source is missing headers: ${KSRC}"
+if [ ! -f "${KOUT}/.config" ] && [ ! -f "${KSRC}/.config" ]; then
+    die "no kernel .config under ${KOUT} or ${KSRC}"
+fi
+log "kernel source ${KSRC}"
+log "kernel output ${KOUT}"
 
 # ---------------------------------------------------------------------------
 # Inspect the kernel configuration for the things that break out-of-tree modules.
@@ -194,6 +253,11 @@ elif command -v clang >/dev/null 2>&1; then
 fi
 
 log "building modules (SYSSRC=${KSRC} SYSOUT=${KOUT} -j${JOBS})"
+
+# The kernel .config records the full clang identity string; the module build
+# often invokes the same compiler through a shorter path. That mismatch is not
+# a real toolchain skew on this board.
+export IGNORE_CC_MISMATCH=1
 
 make -C "$OGKM" modules \
     -j"$JOBS" \

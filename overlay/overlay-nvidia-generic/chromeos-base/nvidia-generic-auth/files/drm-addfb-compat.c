@@ -271,6 +271,9 @@ static int fake_connector_from_target(struct drm_mode_get_connector *c) {
   return 0;
 }
 
+static void remember_client_fb(uint32_t handle, uint32_t fb, uint32_t width,
+                               uint32_t height);
+
 void *drm_compat_real_lib;
 int (* __attribute__((visibility("hidden"))) real_drmModeAddFB2)(int, uint32_t, uint32_t, uint32_t, const uint32_t *,
                           const uint32_t *, const uint32_t *, uint32_t *, uint32_t);
@@ -727,8 +730,11 @@ int drmModeAddFB2(int fd, uint32_t width, uint32_t height, uint32_t pixel_format
     r = real_drmModeAddFB2WithModifiers(fd, width, height, pixel_format, bo_handles,
                                         pitches, offsets, mods, buf_id,
                                         flags | DRM_MODE_FB_MODIFIERS);
-    if (r == 0)
+    if (r == 0) {
+      if (buf_id && bo_handles)
+        remember_client_fb(bo_handles[0], *buf_id, width, height);
       return 0;
+    }
     dlog("drm-addfb-compat: AddFB2WithModifiers LINEAR failed %ux%u fmt=0x%x errno=%d\n",
          width, height, pixel_format, errno);
   }
@@ -739,6 +745,8 @@ int drmModeAddFB2(int fd, uint32_t width, uint32_t height, uint32_t pixel_format
   if (r != 0)
     dlog("drm-addfb-compat: AddFB2 failed %ux%u fmt=0x%x errno=%d\n",
          width, height, pixel_format, errno);
+  else if (buf_id && bo_handles)
+    remember_client_fb(bo_handles[0], *buf_id, width, height);
   return r;
 }
 
@@ -762,6 +770,8 @@ int drmModeAddFB2WithModifiers(int fd, uint32_t width, uint32_t height, uint32_t
                                         offsets, mods, buf_id, flags | DRM_MODE_FB_MODIFIERS);
     dlog("drm-addfb-compat: LINEAR retry r=%d fb=%u\n", r, buf_id ? *buf_id : 0);
   }
+  if (r == 0 && buf_id && bo_handles)
+    remember_client_fb(bo_handles[0], *buf_id, width, height);
   if (r == 0 && buf_id && real_drmIoctl)
     auto_present(fd, *buf_id, width, height,
                  (int (*)(int, unsigned long, void *))real_drmIoctl);
@@ -780,7 +790,7 @@ int drmModeSetCrtc(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t x, uint32_
     errno = 38;
     return -1;
   }
-  if (fb_id == 0 && g_auto_fb && g_auto_have_mode && !g_chrome_real_modeset) {
+  if (fb_id == 0 && g_auto_fb && g_auto_have_mode) {
     dlog("drm-addfb-compat: block blank drmModeSetCrtc; reapply fb=%u\n", g_auto_fb);
     fb_id = g_auto_fb;
     crtc_id = g_auto_crtc ? g_auto_crtc : crtc_id;
@@ -808,7 +818,47 @@ int drmModeAtomicCommit(int fd, void *req, uint32_t flags, void *user_data) {
   }
   r = real(fd, req, flags, user_data);
   dlog("drm-addfb-compat: AtomicCommit flags=0x%x r=%d errno=%d\n", flags, r, r ? errno : 0);
+  if (r != 0 && (flags & 0x100) && errno == 22) {
+    dlog("drm-addfb-compat: ignore failed TEST_ONLY AtomicCommit\n");
+    return 0;
+  }
   return r;
+}
+
+static uint32_t g_client_scanout_fb;
+static uint32_t g_client_scanout_w;
+static uint32_t g_client_scanout_h;
+
+static int handle_is_client(uint32_t handle, uint32_t width, uint32_t height) {
+  FILE *f = fopen("/usr/local/tmp/nvidia-client-handles", "r");
+  unsigned h, w, ht;
+  int found = 0;
+  if (!f)
+    return 0;
+  while (fscanf(f, "%u %u %u", &h, &w, &ht) == 3) {
+    if (h == handle && w == width && ht == height) {
+      found = 1;
+      break;
+    }
+  }
+  fclose(f);
+  return found;
+}
+
+static void remember_client_fb(uint32_t handle, uint32_t fb, uint32_t width,
+                               uint32_t height) {
+  if (!fb || !handle_is_client(handle, width, height))
+    return;
+  if (g_auto_have_mode &&
+      (width != g_auto_mode.hdisplay || height != g_auto_mode.vdisplay))
+    return;
+  if (width < 1280 || height < 720)
+    return;
+  g_client_scanout_fb = fb;
+  g_client_scanout_w = width;
+  g_client_scanout_h = height;
+  dlog("drm-addfb-compat: client fullscreen fb=%u %ux%u ready for scanout\n", fb,
+       width, height);
 }
 
 int drmModePageFlip(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t flags,
@@ -820,6 +870,8 @@ int drmModePageFlip(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t flags,
     errno = 38;
     return -1;
   }
+  /* Keep Ash in charge of page flips. Replacing every flip with the last
+   * fullscreen client buffer made the Steam window flicker at the edges. */
   r = real(fd, crtc_id, fb_id, flags, user_data);
   dlog("drm-addfb-compat: PageFlip crtc=%u fb=%u flags=0x%x r=%d errno=%d\n", crtc_id, fb_id,
        flags, r, r ? errno : 0);
@@ -859,37 +911,44 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
     struct drm_mode_modeinfo want_mode;
     int have_tgt = (load_modeset_target(&want_conn, &want_crtc, &want_mode) == 0);
     r = real(fd, request, arg);
-    if (have_tgt && (c->connector_id == want_conn ||
-                     (r == 0 && c->connection != 1 && c->count_modes == 0))) {
-      /* Force the probed HDMI connector to look connected with a real mode. */
-      if (c->connector_id == want_conn || c->connector_id == 0)
-        c->connector_id = want_conn;
-      if (c->connector_id == want_conn) {
-        uint32_t enc = g_tgt_encoder ? g_tgt_encoder : 126;
-        c->connection = 1;
-        /* Prefer one native mode only — see fake_connector_from_target. */
-        c->count_modes = 1;
-        if (c->modes_ptr) {
-          struct drm_mode_modeinfo *dst =
-              (struct drm_mode_modeinfo *)(uintptr_t)c->modes_ptr;
-          dst[0] = want_mode;
-        }
-        /* Ozone GetCrtcs needs encoders[] + possible_crtcs; connection alone
-         * is not enough — empty encoders → best_crtc=0 → display dropped. */
-        if (!c->encoder_id)
-          c->encoder_id = enc;
-        if (c->count_encoders < 1)
-          c->count_encoders = 1;
-        if (c->encoders_ptr) {
-          uint32_t *encs = (uint32_t *)(uintptr_t)c->encoders_ptr;
-          encs[0] = enc;
-        }
-        dlog("drm-addfb-compat: fake GETCONNECTOR id=%u conn=1 modes=%u enc=%u "
-             "encoders=%u %ux%u r=%d\n",
-             c->connector_id, c->count_modes, c->encoder_id, c->count_encoders,
-             want_mode.hdisplay, want_mode.vdisplay, r);
-        return 0;
+    /* Keep every connector's own id. A second monitor must stay visible to
+     * Ash. Only the saved primary may borrow the probed mode when nvidia-drm
+     * reports that one connector with no modes. */
+    if (r == 0 && c->count_modes > 0 && c->connection != 1) {
+      c->connection = 1;
+      dlog("drm-addfb-compat: mark GETCONNECTOR id=%u connected modes=%u\n",
+           c->connector_id, c->count_modes);
+    }
+    if (r == 0 && c->count_modes > 0 && !c->encoder_id && c->count_encoders &&
+        c->encoders_ptr) {
+      uint32_t *encs = (uint32_t *)(uintptr_t)c->encoders_ptr;
+      c->encoder_id = encs[0];
+      dlog("drm-addfb-compat: fill encoder id=%u conn=%u\n", c->encoder_id,
+           c->connector_id);
+    }
+    if (have_tgt && c->connector_id == want_conn &&
+        (c->connection != 1 || c->count_modes == 0)) {
+      uint32_t enc = g_tgt_encoder ? g_tgt_encoder : 126;
+      c->connection = 1;
+      c->count_modes = 1;
+      if (c->modes_ptr) {
+        struct drm_mode_modeinfo *dst =
+            (struct drm_mode_modeinfo *)(uintptr_t)c->modes_ptr;
+        dst[0] = want_mode;
       }
+      if (!c->encoder_id)
+        c->encoder_id = enc;
+      if (c->count_encoders < 1)
+        c->count_encoders = 1;
+      if (c->encoders_ptr) {
+        uint32_t *encs = (uint32_t *)(uintptr_t)c->encoders_ptr;
+        encs[0] = enc;
+      }
+      dlog("drm-addfb-compat: fake GETCONNECTOR id=%u conn=1 modes=%u enc=%u "
+           "encoders=%u %ux%u r=%d\n",
+           c->connector_id, c->count_modes, c->encoder_id, c->count_encoders,
+           want_mode.hdisplay, want_mode.vdisplay, r);
+      return 0;
     }
     return r;
   }
@@ -909,10 +968,15 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
   if (request == DRM_IOCTL_MODE_ADDFB2 && arg) {
     struct drm_mode_fb_cmd2 *fb = arg;
     struct drm_mode_fb_cmd2 try = *fb;
+    if (try.pitches[0] == 0 && try.width > 0) {
+      try.pitches[0] = try.width * 4;
+      dlog("drm-addfb-compat: repaired pitch 0 -> %u for %ux%u\n",
+           try.pitches[0], try.width, try.height);
+    }
     try.flags |= DRM_MODE_FB_MODIFIERS;
     r = real(fd, request, &try);
-    dlog("drm-addfb-compat: ioctl ADDFB2 %ux%u fmt=0x%x flags=0x%x->0x%x h=%u r=%d errno=%d fb=%u\n",
-         fb->width, fb->height, fb->pixel_format, fb->flags, try.flags, fb->handles[0], r,
+    dlog("drm-addfb-compat: ioctl ADDFB2 %ux%u fmt=0x%x pitch=%u flags=0x%x->0x%x h=%u r=%d errno=%d fb=%u\n",
+         fb->width, fb->height, fb->pixel_format, try.pitches[0], fb->flags, try.flags, fb->handles[0], r,
          r ? errno : 0, try.fb_id);
     if (r == 0) {
       *fb = try;
@@ -923,9 +987,11 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
   if (request == DRM_IOCTL_MODE_SETCRTC && arg) {
     struct drm_mode_crtc *c = arg;
     /* Chrome blanks CRTC after stealing master; put last FB back. */
-    if (c->fb_id == 0 && g_auto_fb && g_auto_have_mode && !g_chrome_real_modeset) {
+    if (c->fb_id == 0 && g_auto_fb && g_auto_have_mode &&
+        (!c->crtc_id || !g_auto_crtc || c->crtc_id == g_auto_crtc)) {
       uint32_t conn = g_auto_conn;
-      dlog("drm-addfb-compat: block blank SetCrtc; reapply fb=%u\n", g_auto_fb);
+      dlog("drm-addfb-compat: block blank SetCrtc; reapply fb=%u crtc=%u\n",
+           g_auto_fb, g_auto_crtc);
       c->fb_id = g_auto_fb;
       c->crtc_id = g_auto_crtc ? g_auto_crtc : c->crtc_id;
       c->set_connectors_ptr = (uint64_t)(uintptr_t)&conn;
@@ -955,6 +1021,14 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
     r = real(fd, request, arg);
     dlog("drm-addfb-compat: ioctl ATOMIC flags=0x%x objs=%u r=%d errno=%d\n", a->flags,
          a->count_objs, r, r ? errno : 0);
+    /* nvidia-drm rejects TEST_ONLY atomic commits with EINVAL. Ash retries
+     * those tests while Steam menus and the launcher open, which freezes
+     * the display. Treat a failed test as success so the real commit can
+     * proceed on the legacy path. */
+    if (r != 0 && (a->flags & 0x100) && errno == 22) {
+      dlog("drm-addfb-compat: ignore failed TEST_ONLY atomic commit\n");
+      return 0;
+    }
     return r;
   }
 #endif

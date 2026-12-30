@@ -65,12 +65,12 @@ verify_minigbm_backend() {
     [ "$found" -eq 1 ] || die "no board sysroot found under ${CROS_CHECKOUT}"
     die "libminigbm has no nvidia-drm backend.
      Chrome then fails with 'Couldn't create Gbm Device' plus a stale errno
-     that reads as Permission denied. Confirm media-libs/minigbm-0.0.1-r810
+     that reads as Permission denied. Confirm media-libs/minigbm-0.0.1-r823
      is the version that emerged."
 }
 
-banner "emerge overlay minigbm r810 (applies nvidia-drm backend to pinned r809)"
-cros_sdk -- bash -c "set -euo pipefail; emerge-${BOARD} -v =media-libs/minigbm-0.0.1-r810"
+banner "emerge overlay minigbm r823 (applies nvidia-drm backend to pinned r822)"
+cros_sdk -- bash -c "set -euo pipefail; emerge-${BOARD} -v =media-libs/minigbm-0.0.1-r823"
 verify_minigbm_backend
 
 banner "emerge BSP + auth + login_manager"
@@ -89,6 +89,9 @@ if [ "$WITH_CHROME" -eq 1 ]; then
         "${CHROME_SRC_ROOT}/src/ui/ozone/platform/drm/common/drm_util.cc" || \
         die "ozone nvidia modeset-commit patch (0003) is not in ${CHROME_SRC_ROOT}
      Run: ${REPO_ROOT}/sdk/build.sh --board ${BOARD} link"
+    grep -q 'exposing .* display controller' \
+        "${CHROME_SRC_ROOT}/src/ui/ozone/platform/drm/common/drm_util.cc" || \
+        die "ozone multi-monitor patch is not in ${CHROME_SRC_ROOT}"
     cros_sdk --chrome-root="${CHROME_SRC_ROOT}" -- bash -c \
         "set -euo pipefail; export CHROME_ORIGIN=LOCAL_SOURCE; export CHROME_ROOT=/mnt/host/source/chrome_root; emerge-${BOARD} -v chromeos-base/chromeos-chrome"
 else

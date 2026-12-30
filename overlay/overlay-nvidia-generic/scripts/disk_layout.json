@@ -1,0 +1,81 @@
+{
+  "_comment": "nvidia-generic disk layout. WSL kernels ship CONFIG_EXT2_FS_XATTR=n, so the default ext2 rootfs cannot store the SELinux xattrs that build-image writes. Use ext4, and give ROOT-A enough room for the NVIDIA userspace and GSP firmware.",
+  "parent": "legacy_disk_layout.json",
+  "layouts":{
+    "common":[
+      {
+        "num": 2,
+        "size": "64 MiB"
+      },
+      {
+        "num": 4,
+        "size": "64 MiB"
+      },
+      {
+        "num": 12,
+        "size": "128 MiB"
+      },
+      {
+        "num": 5,
+        "size": "4 GiB"
+      },
+      {
+        "num": 3,
+        "fs_format": "ext4",
+        "fs_options": {
+          "ext4": "-i 65536",
+          "ext2": "-i 65536"
+        },
+        "size": "4 GiB",
+        "fs_size": "4000 MiB"
+      }
+    ],
+    "base":[
+      {
+        "num": 3,
+        "fs_size": "4000 MiB"
+      },
+      {
+        "num": 1,
+        "size": "8 GiB"
+      }
+    ],
+    "usb":[
+      {
+        "num": 3,
+        "fs_size": "4000 MiB"
+      },
+      {
+        "num": 1,
+        "size": "8 GiB"
+      }
+    ],
+    "usb-updatable":[
+      {
+        "num": 3,
+        "fs_size": "4000 MiB"
+      },
+      {
+        "num": 1,
+        "size": "8 GiB"
+      }
+    ],
+    "factory_install": [
+      {
+        "num": 3,
+        "size": "560 MiB",
+        "fs_size": "552 MiB"
+      },
+      {
+        "num": 1,
+        "size": "200 MiB"
+      }
+    ],
+    "recovery":[
+      {
+        "num": 3,
+        "fs_size": "4000 MiB"
+      }
+    ]
+  }
+}

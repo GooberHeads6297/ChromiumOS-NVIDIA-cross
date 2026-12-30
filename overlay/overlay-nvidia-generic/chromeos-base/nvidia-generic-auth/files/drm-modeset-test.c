@@ -136,6 +136,7 @@ int main(int argc, char **argv) {
   uint32_t conn_ids[32], crtc_ids[32], enc_ids[32];
   uint32_t i;
   uint32_t conn_id = 0, crtc_id = 0, enc_id = 0;
+  uint32_t connection_of_primary = 0;
   struct drm_mode_modeinfo mode;
   struct drm_mode_create_dumb creq;
   struct drm_mode_map_dumb mreq;
@@ -208,12 +209,18 @@ int main(int argc, char **argv) {
            c.connector_id, c.connector_type, c.connection, c.count_modes,
            c.encoder_id);
     fflush(stdout);
-    if (!conn_id && c.count_modes > 0 && c.connection != 2) {
-      conn_id = c.connector_id;
-      mode = modes[0];
-      enc_id = c.encoder_id ? c.encoder_id : (c.count_encoders ? encoders[0] : 0);
-      if (c.connection == DRM_MODE_CONNECTED)
-        break;
+    if (c.count_modes > 0 && c.connection != 2) {
+      printf("  usable connector id=%u %ux%u connection=%u\n", c.connector_id,
+             modes[0].hdisplay, modes[0].vdisplay, c.connection);
+      /* Keep scanning so a second monitor is logged. The first connected
+       * connector stays primary, matching the display that already works. */
+      if (!conn_id || (c.connection == DRM_MODE_CONNECTED &&
+                       connection_of_primary != DRM_MODE_CONNECTED)) {
+        conn_id = c.connector_id;
+        mode = modes[0];
+        enc_id = c.encoder_id ? c.encoder_id : (c.count_encoders ? encoders[0] : 0);
+        connection_of_primary = c.connection;
+      }
     }
   }
   if (!conn_id) {

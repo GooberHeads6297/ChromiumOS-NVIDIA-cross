@@ -26,6 +26,9 @@
 **/__pycache__/
 *.pyc
 
+# Per-machine disk serials and volume IDs. Copy machine.local.conf.example.
+/safety/machine.local.conf
+
 # VBIOS backups live outside the repo by default, but guard against a stray --out.
 *.rom
 *.rom.sha256

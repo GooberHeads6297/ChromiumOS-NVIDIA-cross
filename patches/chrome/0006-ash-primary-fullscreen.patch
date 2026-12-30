@@ -1,0 +1,61 @@
+diff --git a/components/exo/shell_surface.cc b/components/exo/shell_surface.cc
+index ed3d6b5d94699..12b959564b16b 100644
+--- a/components/exo/shell_surface.cc
++++ b/components/exo/shell_surface.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ #include <ranges>
++#include <string>
+ 
+ #include "ash/frame/frame_view_ash.h"
+ #include "ash/public/cpp/shell_window_ids.h"
+@@ -315,6 +316,19 @@ void ShellSurface::Restore() {
+ void ShellSurface::SetFullscreen(bool fullscreen, int64_t display_id) {
+   TRACE_EVENT2("exo", "ShellSurface::SetFullscreen", "fullscreen", fullscreen,
+                "display_id", display_id);
++  if (fullscreen) {
++    const std::optional<std::string>& app_id = application_id();
++    const bool guest_or_game =
++        app_id.has_value() &&
++        (app_id->find("guest_os") != std::string::npos ||
++         app_id->find("steam") != std::string::npos ||
++         app_id->find("Steam") != std::string::npos ||
++         app_id->find("proton") != std::string::npos ||
++         app_id->find("wine") != std::string::npos);
++    if (guest_or_game || display_id == display::kInvalidDisplayId) {
++      display_id = display::Screen::Get()->GetPrimaryDisplay().id();
++    }
++  }
+   if (!widget_) {
+     if (fullscreen) {
+       initial_show_state_ = ui::mojom::WindowShowState::kFullscreen;
+diff --git a/ui/display/manager/display_manager.cc b/ui/display/manager/display_manager.cc
+index 0dec70615efe4..2f2590c0f0713 100644
+--- a/ui/display/manager/display_manager.cc
++++ b/ui/display/manager/display_manager.cc
+@@ -2714,9 +2714,21 @@ void DisplayManager::UpdatePrimaryDisplayIdIfNecessary() {
+       layout_store()->GetRegisteredDisplayLayout(list);
+   layout_store()->UpdateDefaultUnified(list, layout.default_unified);
+   if (delegate_ && GetNumDisplays() > 1) {
+-    delegate_->SetPrimaryDisplayId(
+-        layout.primary_id == display::kInvalidDisplayId ? list[0]
+-                                                        : layout.primary_id);
++    int64_t primary_id = layout.primary_id == display::kInvalidDisplayId
++                             ? list[0]
++                             : layout.primary_id;
++    // Keep the RTX output that already worked as primary. The newly attached
++    // monitor stays secondary so Steam and games can fullscreen there only
++    // when asked, while the desktop remains extended.
++    for (int64_t id : list) {
++      const ManagedDisplayInfo& info = GetDisplayInfo(id);
++      const std::string sys_path = info.sys_path().AsUTF8Unsafe();
++      if (sys_path.find("HDMI-A-3") != std::string::npos) {
++        primary_id = id;
++        break;
++      }
++    }
++    delegate_->SetPrimaryDisplayId(primary_id);
+   }
+ }
+ 

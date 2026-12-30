@@ -1,0 +1,73 @@
+diff --git a/chrome/browser/ash/file_manager/volume.cc b/chrome/browser/ash/file_manager/volume.cc
+index c12bf6fcd5556..ec889905ebcab 100644
+--- a/chrome/browser/ash/file_manager/volume.cc
++++ b/chrome/browser/ash/file_manager/volume.cc
+@@ -400,6 +400,19 @@ std::unique_ptr<Volume> Volume::CreateForSmb(base::FilePath mount_point,
+ // represent a real, user-visible Volume. However, shared files can be read
+ // through ImageLoader, which needs a Volume present to be able to read from the
+ // directory.
++// static
++std::unique_ptr<Volume> Volume::CreateForSteam(base::FilePath mount_path) {
++  std::unique_ptr<Volume> volume(new Volume());
++  volume->type_ = VOLUME_TYPE_REMOVABLE_DISK_PARTITION;
++  volume->source_ = SOURCE_SYSTEM;
++  volume->mount_path_ = std::move(mount_path);
++  volume->volume_id_ = GenerateVolumeId(*volume);
++  volume->volume_label_ = "Steam";
++  volume->watchable_ = true;
++  volume->is_read_only_ = false;
++  return volume;
++}
++
+ // static
+ std::unique_ptr<Volume> Volume::CreateForShareCache(base::FilePath mount_path) {
+   std::unique_ptr<Volume> volume(new Volume());
+diff --git a/chrome/browser/ash/file_manager/volume.h b/chrome/browser/ash/file_manager/volume.h
+index d8b11b5c5cb1b..9b59ad5d8a5d2 100644
+--- a/chrome/browser/ash/file_manager/volume.h
++++ b/chrome/browser/ash/file_manager/volume.h
+@@ -118,6 +118,9 @@ class Volume {
+ 
+   static std::unique_ptr<Volume> CreateForShareCache(base::FilePath mount_path);
+ 
++  // Local Steam partition mounted at /mnt/steam for game files and mods.
++  static std::unique_ptr<Volume> CreateForSteam(base::FilePath mount_path);
++
+   static std::unique_ptr<Volume> CreateForTesting(
+       base::FilePath path,
+       VolumeType volume_type,
+diff --git a/chrome/browser/ash/file_manager/volume_manager.cc b/chrome/browser/ash/file_manager/volume_manager.cc
+index 09051c87a15af..29595449644b9 100644
+--- a/chrome/browser/ash/file_manager/volume_manager.cc
++++ b/chrome/browser/ash/file_manager/volume_manager.cc
+@@ -71,6 +71,19 @@ const char kRootPath[] = "/";
+ 
+ // Registers |path| as the "Downloads" folder to the FileSystem API backend.
+ // If another folder is already mounted. It revokes and overrides the old one.
++bool RegisterSteamMountPoint() {
++  const base::FilePath steam_path("/mnt/steam");
++  if (!base::PathExists(steam_path)) {
++    return false;
++  }
++  storage::ExternalMountPoints* const mount_points =
++      storage::ExternalMountPoints::GetSystemInstance();
++  mount_points->RevokeFileSystem("steam");
++  return mount_points->RegisterFileSystem(
++      "steam", storage::kFileSystemTypeLocal, storage::FileSystemMountOption(),
++      steam_path);
++}
++
+ bool RegisterDownloadsMountPoint(Profile* profile, const base::FilePath& path) {
+   // Although we show only profile's own "Downloads" folder in the Files app,
+   // in the backend we need to mount all profile's download directory globally.
+@@ -397,6 +410,10 @@ void VolumeManager::Initialize() {
+   DoMountEvent(
+       Volume::CreateForShareCache(util::GetShareCacheFilePath(profile_)));
+ 
++  if (RegisterSteamMountPoint()) {
++    DoMountEvent(Volume::CreateForSteam(base::FilePath("/mnt/steam")));
++  }
++
+   // Start Trash autocleanup.
+   if (!base::FeatureList::IsEnabled(ash::features::kFilesTrashAutoCleanup)) {
+     trash_auto_cleanup_ =

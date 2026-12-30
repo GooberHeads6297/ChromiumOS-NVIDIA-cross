@@ -7,14 +7,13 @@
 #
 # It is a wrapper around /usr/sbin/chromeos-install. The wrapper exists for one reason:
 # bare chromeos-install chooses a default destination disk when told nothing, and that
-# default can land on the disk holding Ubuntu. This refuses to run without an explicit
-# target and independently verifies that the target is not Ubuntu and not the USB we
-# are currently booted from.
+# default can land on a Windows disk. This refuses to run without an explicit target
+# and independently verifies that the target serial is the designated install disk
+# and is not the USB we are currently booted from.
 #
-# Identification is by filesystem UUID and label, never by device name. Device names are
-# not stable across operating systems: booting ChromiumOS reorders SATA discovery and the
-# USB stick itself claims an sdX slot, so "nvme1n1" under Ubuntu may not be "nvme1n1"
-# here.
+# Identification is by disk serial, never by device name or drive letter. Device names
+# are not stable across operating systems: booting ChromiumOS reorders NVMe discovery
+# and the USB stick itself claims an sdX slot.
 set -eu
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -37,8 +36,13 @@ banner() { printf '\n=== %s ===\n' "$*"; }
 
 # shellcheck disable=SC1090
 . "${SAFETY_DIR}/limits.conf"
+if [ -r "${SAFETY_DIR}/machine.local.conf" ]; then
+    # shellcheck disable=SC1090
+    . "${SAFETY_DIR}/machine.local.conf"
+fi
 
 DST=""
+SERIAL_OVERRIDE=""
 ASSUME_YES=0
 DRY_RUN=0
 
@@ -46,8 +50,11 @@ usage() {
     cat <<EOF
 Usage: $0 --dst /dev/DEVICE [--dry-run] [--yes]
 
-  --dst DEVICE   Whole-disk device to install onto, e.g. /dev/nvme1n1.
+  --dst DEVICE   Whole-disk device to install onto, e.g. /dev/nvme0n1.
                  Required. There is deliberately no default.
+  --serial SERIAL
+                 Install-target serial for this machine. Overrides
+                 safety/machine.local.conf when that file is not on the device.
   --dry-run      Run every safety check and print the command, but do not install.
   --yes          Skip the typed confirmation. Intended for a documented re-install,
                  not for the first run.
@@ -61,6 +68,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --dst) DST="${2:?--dst needs a value}"; shift 2 ;;
         --dst=*) DST="${1#*=}"; shift ;;
+        --serial) SERIAL_OVERRIDE="${2:?--serial needs a value}"; shift 2 ;;
+        --serial=*) SERIAL_OVERRIDE="${1#*=}"; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -73,6 +82,34 @@ done
 [ -b "$DST" ] || die "not a block device: ${DST}"
 
 DST_NAME=$(basename "$DST")
+
+normalize_serial() {
+    printf '%s' "$1" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]'
+}
+
+disk_serial() {
+    _name="$1"
+    _serial=""
+    if command -v lsblk >/dev/null 2>&1; then
+        _serial=$(lsblk -dno SERIAL "/dev/${_name}" 2>/dev/null | tr -d '[:space:]' || true)
+    fi
+    if [ -z "$_serial" ] && [ -r "/sys/block/${_name}/device/serial" ]; then
+        _serial=$(tr -d '[:space:]' < "/sys/block/${_name}/device/serial")
+    fi
+    if [ -z "$_serial" ] && [ -r "/sys/block/${_name}/device/wwid" ]; then
+        _serial=$(tr -d '[:space:]' < "/sys/block/${_name}/device/wwid")
+    fi
+    printf '%s' "$_serial"
+}
+
+serial_in_list() {
+    _want=$(normalize_serial "$1")
+    shift
+    for _item in "$@"; do
+        [ "$(normalize_serial "$_item")" = "$_want" ] && return 0
+    done
+    return 1
+}
 
 # A whole disk, not a partition. Installing to a partition would corrupt the disk's
 # layout in a confusing way rather than failing cleanly.
@@ -100,15 +137,41 @@ has_uuid() {
     printf '%s\n' "$dst_uuids" | grep -qxF "$1"
 }
 
-# ---- refusal 1: the disk carrying Ubuntu ----------------------------------
-# Checked by UUID so it holds regardless of what the disk is called here.
+# ---- refusal 1: serial identity ------------------------------------------
+# Drive letters and nvmeXn1 names move. The Samsung 960 PRO serial does not.
+DST_SERIAL=$(disk_serial "$DST_NAME")
+[ -n "$DST_SERIAL" ] || die "cannot read a serial for ${DST}; refusing to guess"
+log "serial ${DST_SERIAL}"
+
+if serial_in_list "$DST_SERIAL" ${FORBIDDEN_DISK_SERIALS:-}; then
+    die "${DST} serial ${DST_SERIAL} is a protected Windows/data disk. Never a target."
+fi
+if [ -n "${WINDOWS_BOOT_SERIAL:-}" ] && [ "$(normalize_serial "$DST_SERIAL")" = "$(normalize_serial "$WINDOWS_BOOT_SERIAL")" ]; then
+    die "${DST} is the Windows boot disk (${WINDOWS_BOOT_SERIAL})."
+fi
+if [ -n "${WINDOWS_SYSTEM_SERIAL:-}" ] && [ "$(normalize_serial "$DST_SERIAL")" = "$(normalize_serial "$WINDOWS_SYSTEM_SERIAL")" ]; then
+    die "${DST} is the Windows system disk (${WINDOWS_SYSTEM_SERIAL})."
+fi
+if [ -n "${DATA_DISK_SERIAL:-}" ] && [ "$(normalize_serial "$DST_SERIAL")" = "$(normalize_serial "$DATA_DISK_SERIAL")" ]; then
+    die "${DST} is the D: data disk (${DATA_DISK_SERIAL})."
+fi
+
+if [ -n "$SERIAL_OVERRIDE" ]; then
+    INSTALL_TARGET_SERIAL="$SERIAL_OVERRIDE"
+fi
+[ -n "${INSTALL_TARGET_SERIAL:-}" ] || die "INSTALL_TARGET_SERIAL is unset. Pass --serial or record this disk in safety/machine.local.conf"
+if [ "$(normalize_serial "$DST_SERIAL")" != "$(normalize_serial "$INSTALL_TARGET_SERIAL")" ]; then
+    die "${DST} serial ${DST_SERIAL} is not the install target ${INSTALL_TARGET_SERIAL}"
+fi
+log "serial matches install target ${INSTALL_TARGET_SERIAL}"
+
+# Leftover UUID refusals, if an older limits.conf still defines them.
 if has_uuid "${UBUNTU_ROOT_FS_UUID:-}"; then
     die "${DST} holds Ubuntu's root filesystem (${UBUNTU_ROOT_FS_UUID}). Never a target."
 fi
 if has_uuid "${UBUNTU_ESP_FS_UUID:-}"; then
     die "${DST} holds Ubuntu's EFI system partition (${UBUNTU_ESP_FS_UUID}). Never a target."
 fi
-log "does not contain Ubuntu's root or EFI partition"
 
 # ---- refusal 2: the disk we are currently running from --------------------
 # Overwriting the live USB mid-install would leave both the stick and the target broken.
@@ -146,17 +209,17 @@ else
 fi
 
 # ---- is this the disk we intended? ---------------------------------------
-# A positive confirmation, distinct from the refusals above: does the target look like
-# the disk the project designated for the OS?
-if has_uuid "${INSTALL_TARGET_FS_UUID:-}"; then
-    log "confirmed: carries ${INSTALL_TARGET_FS_LABEL:-target} (${INSTALL_TARGET_FS_UUID}), the designated install disk"
-elif has_uuid "${STEAM_LIBRARY_FS_UUID:-}"; then
-    warn "this is the disk reserved as the Steam games library (${STEAM_LIBRARY_FS_LABEL:-})."
-    warn "Installing here is allowed but is not the documented plan; ${INSTALL_TARGET_DISK:-nvme1n1} is."
-else
-    warn "carries neither the designated install disk nor the games library UUID."
-    warn "Either the disk was reformatted since limits.conf was written, or this is"
-    warn "not the disk you meant. Check the layout printed above before continuing."
+log "confirmed: serial ${INSTALL_TARGET_SERIAL} is the designated install disk"
+if [ -n "${INSTALL_TARGET_FS_LABEL:-}" ]; then
+    case " ${dst_labels} " in
+        *" ${INSTALL_TARGET_FS_LABEL} "*)
+            log "current filesystem label is ${INSTALL_TARGET_FS_LABEL}"
+            ;;
+        *)
+            warn "filesystem label is '${dst_labels:-none}', expected '${INSTALL_TARGET_FS_LABEL}' before the first wipe"
+            warn "serial already matched, so this is a warning only"
+            ;;
+    esac
 fi
 
 INSTALLER=/usr/sbin/chromeos-install

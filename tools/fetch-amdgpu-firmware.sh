@@ -39,7 +39,8 @@ UPSTREAM_URL="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-fir
 #   PSP 13.0.5   psp_v13_0_init_microcode() -> psp_init_toc_microcode + psp_init_ta_microcode,
 #                both "if (err) return err"
 #   VCN 3.1.2    amdgpu_vcn_early_init()             "amdgpu/%s.bin"
-#   DCN 3.1.6    display core, dmcub
+#   DCN 3.1.5    display core, dmcub requested by this Raphael kernel
+#   DCN 3.1.6    kept because some firmware tables still name that blob
 #
 # gc_10_3_6_mec2.bin is a symlink to gc_10_3_6_mec.bin upstream; resolved to a real file
 # here because the kernel firmware loader resolves names, not links.
@@ -57,6 +58,7 @@ FW_FILES=(
     psp_13_0_5_toc.bin
     psp_13_0_5_ta.bin
     vcn_3_1_2.bin
+    dcn_3_1_5_dmcub.bin
     dcn_3_1_6_dmcub.bin
 )
 

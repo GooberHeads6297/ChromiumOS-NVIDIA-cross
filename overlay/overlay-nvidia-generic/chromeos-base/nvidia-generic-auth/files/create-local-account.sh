@@ -18,8 +18,63 @@ KEY_LABEL="local-password"
 KEEP_MOUNTED=0
 FORCE_REMOVE=0
 
+UNENC_LOG=/mnt/stateful_partition/unencrypted/local-account-setup.log
 die() { echo "error: $*" >&2; exit 1; }
-log() { echo "[local-account] $*"; }
+log() {
+    echo "[local-account] $*"
+    mkdir -p /mnt/stateful_partition/unencrypted 2>/dev/null || true
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [local-account] $*" >>"$UNENC_LOG" 2>/dev/null || true
+    sync
+}
+
+vault_mounted() {
+    local out
+    out="$(cryptohome --action=is_mounted 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    [ "$out" = "true" ]
+}
+
+release_guest_session() {
+    if vault_mounted; then
+        log "mounted vault present; stopping ui so Guest can unmount"
+        stop ui 2>/dev/null || true
+        sleep 2
+    fi
+    local i
+    for i in 1 2 3 4 5; do
+        cryptohome --action=unmount 2>&1 | sed 's/^/  | /' || true
+        vault_mounted || return 0
+        sleep 1
+    done
+    if vault_mounted; then
+        die "a cryptohome vault is still mounted after unmount"
+    fi
+}
+
+cleanup_empty_shadow() {
+    local d base
+    for d in /home/.shadow/*/; do
+        [ -d "$d" ] || continue
+        base="$(basename "$d")"
+        [ "$base" = "low_entropy_creds" ] && continue
+        if [ -z "$(ls -A "$d" 2>/dev/null || true)" ]; then
+            log "removing empty leftover vault $base"
+            rmdir "$d" 2>/dev/null || rm -rf "$d"
+        fi
+    done
+}
+
+vault_has_files() {
+    local d base
+    for d in /home/.shadow/*/; do
+        [ -d "$d" ] || continue
+        base="$(basename "$d")"
+        [ "$base" = "low_entropy_creds" ] && continue
+        if [ -n "$(ls -A "$d" 2>/dev/null || true)" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 usage() {
     sed -n '1,25p' "$0"
@@ -97,13 +152,16 @@ cryptohome --action=get_system_salt >/dev/null 2>&1 || \
     die "get_system_salt failed — run ensure-software-tpm.sh"
 
 log "unmount any Guest / other vaults (required before creating a persistent user)"
-cryptohome --action=unmount 2>&1 | sed 's/^/  | /' || true
+release_guest_session
 sleep 1
 
 if [ "$FORCE_REMOVE" -eq 1 ]; then
     log "removing existing vault for ${USER_EMAIL} (--force-remove)"
-    cryptohome --action=remove --user="${USER_EMAIL}" 2>&1 | sed 's/^/  | /' || true
+    # --force skips the interactive username confirmation. Without it the
+    # HTTP UI hangs or skips removal, then CreatePersistentUser fails.
+    cryptohome --action=remove --force --user="${USER_EMAIL}" 2>&1 | sed 's/^/  | /' || true
 fi
+cleanup_empty_shadow
 
 log "StartAuthSession for ${USER_EMAIL}"
 START_OUT="$(cryptohome --action=start_auth_session --user="${USER_EMAIL}" 2>&1)" || \
@@ -116,7 +174,37 @@ SID="$(parse_auth_session_id "$START_OUT")"
 cleanup() {
     cryptohome --action=invalidate_auth_session --auth_session_id="$SID" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+dump_cryptohome_logs() {
+    local dest=/mnt/stateful_partition/unencrypted
+    mkdir -p "$dest" 2>/dev/null || true
+    if [ -f /var/log/cryptohomed.log ]; then
+        cp -f /var/log/cryptohomed.log "$dest/nvidia-cryptohomed.log" 2>/dev/null || true
+        {
+            echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [local-account] === cryptohomed.log tail ==="
+            tail -n 80 /var/log/cryptohomed.log
+        } >>"$UNENC_LOG" 2>/dev/null || true
+    fi
+    if [ -f /var/log/messages ]; then
+        grep -E 'cryptohome|pinweaver|PinWeaver|tpm_manager|trunks' /var/log/messages \
+            | tail -n 40 >>"$UNENC_LOG" 2>/dev/null || true
+    fi
+    sync
+}
+restore_ui_on_fail() {
+    if ! status ui 2>/dev/null | grep -q start/running; then
+        log "create failed; starting ui so the display is not left on kernel text"
+        start ui 2>/dev/null || true
+    fi
+}
+on_exit() {
+    local rc=$?
+    cleanup
+    if [ "$rc" -ne 0 ]; then
+        dump_cryptohome_logs
+        restore_ui_on_fail
+    fi
+}
+trap on_exit EXIT
 
 if ! run_step "CreatePersistentUser" \
         cryptohome --action=create_persistent_user --auth_session_id="$SID"; then
@@ -140,6 +228,10 @@ Sign out of Guest completely (or reboot), then:
 Also check: tail -100 /var/log/cryptohomed.log"
 fi
 
+if ! vault_has_files; then
+    die "prepare_persistent_vault finished but /home/.shadow has no vault files"
+fi
+
 if [ "$KEEP_MOUNTED" -eq 0 ]; then
     log "Unmount"
     cryptohome --action=unmount 2>&1 | sed 's/^/  | /' || true
@@ -150,6 +242,7 @@ cryptohome --action=invalidate_auth_session --auth_session_id="$SID" >/dev/null 
 
 log "OK — created cryptohome for ${USER_EMAIL}"
 ls -la /home/.shadow 2>/dev/null | sed 's/^/  | /' || true
+sync
 
 if [ -x /usr/sbin/disable-gaia-after-local-account ]; then
     log "disable-gaia-after-local-account ${USER_EMAIL}"

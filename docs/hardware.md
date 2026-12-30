@@ -22,8 +22,6 @@ research that started this project guessed wrong, the correction is called out.
 | PCI ID | `10de:2705` |
 | Subsystem | `1043:8957` (ASUS) |
 | VRAM | 16376 MiB |
-| VBIOS | `95.03.45.80.6B` |
-| GPU UUID | `GPU-3e1f769c-5840-5eab-3cb0-bb3e77dd9cea` |
 | BAR1 | 16 GB prefetchable (resizable BAR active) |
 
 **Correction to the source research.** The originating conversation assumed a plain
@@ -162,43 +160,22 @@ nothing to keep.
 
 ## Storage
 
-| Device | Size | State | Role |
-| --- | --- | --- | --- |
-| `sda` | 931.5 GB | `sda1` /boot/efi, `sda2` / (779 GB free) | **Ubuntu. Never a target.** |
-| `sdb` | 931.5 GB | `sdb1` ext4, label `Data`, auto-mounted | Steam games library |
-| `sdc` | 29.1 GB | `removable=1`, no partitions | USB stick for boot testing |
-| `nvme1n1` | 476.9 GB | `nvme1n1p1` ext4, label `Data3`, auto-mounted | **ChromiumOS install target** |
+Disk names move between Ubuntu, WSL, and ChromiumOS. Identify every disk by serial
+and record those serials in `safety/machine.local.conf`. Do not publish them.
 
-Both `sdb` and `nvme1n1` carry a formatted, labelled ext4 partition that the desktop
-auto-mounts, so neither is a blank disk. Measured contents at the time of writing: 2.1 MB
-used on each, holding one empty `SteamLibrary` directory plus `lost+found`. Wiping either
-therefore loses nothing real, but installing to one destroys **the whole disk**, not just
-that partition.
+- The Ubuntu or Windows system disk is never a target.
+- The ChromiumOS install disk is the serial in `INSTALL_TARGET_SERIAL`.
+- Any serial in `FORBIDDEN_DISK_SERIALS` is refused.
 
-`nvme1n1` is the OS target because NVMe is substantially faster for boot, package
-installs and shader compilation. `sdb` stays as bulk game storage and gets mounted into
-the Steam container at Stage 4.
-
-`sdc` is the only device reporting `removable=1`, which makes it the USB stick.
-
-Protection layers, in order of how easily each can be defeated:
-
-- `sda` is in `FORBIDDEN_TARGET_DISKS` and additionally rejected by `preflight.sh` as
-  the disk carrying `/`, so the guard survives device renaming.
-- `sdb` and `nvme1n1` are in `ALLOWED_TARGET_DISKS`.
-- Any target with a filesystem label in `PROTECTED_FS_LABELS` requires typing the label
-  to confirm. This exists because a mounted-partition check alone is not enough:
-  unmounting a disk in preparation for flashing would otherwise remove the last
-  safeguard silently.
+`preflight.sh` also rejects the disk that currently carries `/`.
 
 ## Build environment notes
 
 Findings that shape `sdk/bootstrap.sh`:
 
-- **The interactive user is `gooberheads` (uid 1000), already in `sudo` and `lxd`.**
-  `cros_sdk` refuses to run as root, so this is the correct setup and no user needs
-  creating. (An earlier reading of `uid=0` came from a sandboxed shell, not the real
-  environment.)
+- **Build as a normal user in `sudo`, not as root.**
+  `cros_sdk` refuses to run as root, so this is the correct setup and no special
+  account name is required.
 - **`kernel.apparmor_restrict_unprivileged_userns = 1`**, which breaks `cros_sdk`
   with errors like `Permission denied: '/proc/self/setgroups'`. Must be set to 0.
   `kernel.apparmor_restrict_unprivileged_unconfined` is also 1.

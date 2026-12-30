@@ -49,8 +49,7 @@ Also keep the serial/`MAGIC_SYSRQ` escape hatches already enabled in the board k
 
 | Item | Value |
 | --- | --- |
-| dGPU | NVIDIA GeForce RTX 4070 Ti SUPER (AD103), `0000:01:00.0`, PCI ID `10de:2705` |
-| dGPU VBIOS | 95.03.45.80.6B |
+| dGPU | NVIDIA GeForce RTX 4070 Ti SUPER (AD103), PCI ID `10de:2705` |
 | iGPU | AMD Raphael `[1002:164e]` rev c2, `0000:0d:00.0`, driven by `amdgpu` |
 | CPU | AMD Ryzen 9 7900X (Zen 4) |
 | Host OS | Ubuntu, kernel 7.0.0-34-generic, 24 cores, 29 GB RAM |
@@ -63,12 +62,11 @@ VCN **3.1.2**, DCN **3.1.6**.
 
 | Device | Contents | Role |
 | --- | --- | --- |
-| `sda` | Ubuntu (root UUID `b77baffd-…`, ESP `E9F8-543C`) | **NEVER a target.** Refused by name and by UUID. |
-| `sdb1` | ext4 label `Data`, 931.5 G | Steam library |
-| `sdc` | removable, 29.1 GB DataTraveler | USB test target |
-| `nvme1n1p1` | ext4 label `Data3`, 476.9 G | Install target |
+| Host system disk | Ubuntu or Windows | **NEVER a target.** |
+| USB stick | removable installer | USB test target |
+| ChromiumOS disk | serial recorded in `safety/machine.local.conf` | Install target |
 
-All four UUIDs in `limits.conf` were verified against the real disks.
+Match disks by serial. Do not publish those serials.
 
 ---
 

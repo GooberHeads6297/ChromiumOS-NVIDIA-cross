@@ -80,7 +80,7 @@ ln -sfn "libGLESv2_nvidia.so.${PV}" "${MNT}/dev_image/lib64/libGLESv2_nvidia.so.
 ln -sfn "libGLESv1_CM_nvidia.so.${PV}" "${MNT}/dev_image/lib64/libGLESv1_CM_nvidia.so.1"
 ln -sfn "libnvidia-egl-gbm.so.1.1.3" "${MNT}/dev_image/lib64/libnvidia-egl-gbm.so.1"
 ln -sfn "libnvidia-allocator.so.${PV}" "${MNT}/dev_image/lib64/libnvidia-allocator.so.1"
-ln -sfn "../libnvidia-egl-gbm.so.1" "${MNT}/dev_image/lib64/gbm/nvidia-drm_gbm.so"
+ln -sfn "../libnvidia-allocator.so.1" "${MNT}/dev_image/lib64/gbm/nvidia-drm_gbm.so"
 df -h "$MNT" | sed 's/^/  /'
 sync
 umount "$MNT"

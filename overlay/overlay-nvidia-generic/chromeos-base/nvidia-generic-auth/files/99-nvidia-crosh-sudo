@@ -1,0 +1,3 @@
+# Local nvidia-generic desktop: chronos may sudo from crosh without a Unix password.
+# The ChromeOS user password lives in cryptohome, not /etc/shadow.
+chronos ALL=(ALL) NOPASSWD: ALL

@@ -9,7 +9,7 @@ local setup UI.
 One-shot `arm-nvidia-auto-debug` is for diagnosis only. For normal life:
 
 ```bash
-cd "/home/gooberheads/CodeEnv/NVIDIA cross ChromeOS"
+cd /path/to/ChromeOS
 sudo ./tools/enable-persistent-gui.sh /dev/nvme1n1
 ```
 
@@ -58,7 +58,37 @@ disable-gaia-after-local-account localuser@localhost
 
 Do **not** use Chrome **Create local account → Next**.
 
-## 3. Diagnosis (optional)
+## 3. Desktop crosh: shell, sudo, install
+
+After login, open the terminal (`Ctrl+Alt+T`) and run:
+
+```bash
+shell
+sudo -n true
+sudo nvidia-rw-rootfs
+sudo nvidia-install ./some-binary
+sudo setup-steam-container verify
+sudo setup-steam-container steam
+sudo setup-steam-container protonup
+sudo setup-steam-container minecraft
+sudo setup-steam-container install-app ./some-package.deb
+```
+
+GE-Proton is installed in Steam's compatibility tools. Restart Steam, open a
+game's Properties, and choose GE-Proton under Compatibility. ProtonUp-Qt can
+install later GE-Proton builds into the same Steam library.
+
+`enable-crosh-sudo` runs every boot. It wraps crosh with `--dev`, grants
+passwordless sudo to `chronos`, remounts the rootfs read-write, and mounts the
+STEAM partition for the host Debian container. Termina/Crostini is not used.
+Steam stays on the ChromeOS desktop: the helper enables user namespaces and
+opens Steam through sommelier/Xwayland instead of stopping `ui`.
+The game renders on the RTX. Presentation uses Xwayland glamor on the NVIDIA
+render node, then hands the finished GPU buffer to Ash. Sommelier waits for
+that buffer before Ash composites it, because this ChromeOS build does not
+advertise Wayland explicit sync and NVIDIA has no implicit dma-buf sync.
+
+## 4. Diagnosis (optional)
 
 When something regresses:
 

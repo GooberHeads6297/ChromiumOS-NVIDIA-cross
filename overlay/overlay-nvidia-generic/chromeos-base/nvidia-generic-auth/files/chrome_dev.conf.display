@@ -1,7 +1,8 @@
-# Mesa-first EGL (device_* client extensions). NVIDIA GBM for scanout buffers.
+# NVIDIA-first EGL. Mesa cannot eglCreateImage nvidia-drm buffers (0x3003).
+# Mesa stays second for device_* probing.
 
 __EGL_VENDOR_LIBRARY_DIRS=/usr/share/glvnd/egl_vendor.d
-__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json:/usr/share/glvnd/egl_vendor.d/10_nvidia.json
+__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json
 __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS=/usr/share/egl/egl_external_platform.d
 --gpu-sandbox-failures-fatal=0
 --disable-gpu-sandbox
@@ -9,5 +10,6 @@ __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS=/usr/share/egl/egl_external_platform.d
 !--enable-native-gpu-memory-buffers
 --disable-native-gpu-memory-buffers
 --disable-gpu-memory-buffer-compositor-resources
+--enable-features=ExoPointerLock,ExoOrdinalMotion
 !--use-gl=
 !--use-angle=

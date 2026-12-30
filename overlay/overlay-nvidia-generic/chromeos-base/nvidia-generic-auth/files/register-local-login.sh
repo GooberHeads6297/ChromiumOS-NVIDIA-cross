@@ -93,6 +93,7 @@ PY
 
 # chronos is not always uid 1000; prefer chown by name
 chown chronos:chronos "/home/chronos/Local State" /home/chronos/.oobe_completed 2>/dev/null || true
+sync
 
 log "starting ui"
 start ui 2>/dev/null || true

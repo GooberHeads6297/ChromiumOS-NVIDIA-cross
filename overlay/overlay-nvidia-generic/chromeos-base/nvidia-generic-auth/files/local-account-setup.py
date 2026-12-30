@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # Copyright 2026 The ChromiumOS-NVIDIA-cross Authors
 # First-boot HTTP UI on 127.0.0.1:17891.
-# USB: disk picker wrapping install-to-disk.sh (never Flex OsInstall).
 # Installed disk: localuser@localhost password (AuthFactor local-password).
+# Disk install is host-side only (compile on one disk, write another).
 # Do not use Chrome "Create local account" → Next.
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -19,12 +19,8 @@ HOST = "127.0.0.1"
 PORT = 17891
 HELPER = "/usr/sbin/create-local-account.sh"
 GAIA_HELPER = "/usr/sbin/disable-gaia-after-local-account"
-INSTALLER = "/usr/sbin/install-to-disk.sh"
 MARKER = "/var/lib/nvidia-generic-auth/local-account-setup.done"
-LIMITS_PATHS = (
-    "/usr/share/chromiumos-nvidia-cross/limits.conf",
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..", "..", "safety", "limits.conf"),
-)
+LOG = "/mnt/stateful_partition/unencrypted/local-account-setup.log"
 FIXED_USER = "localuser@localhost"
 KEY_LABEL = "local-password"
 
@@ -49,47 +45,29 @@ PAGE = r"""<!DOCTYPE html>
   p.lead { margin:0 0 18px; color:var(--muted); font-size:.95rem; line-height:1.45; }
   section { margin-top:22px; padding-top:18px; border-top:1px solid #2c3a4f; }
   label { display:block; font-size:.8rem; color:var(--muted); margin:12px 0 6px; }
-  input, select { width:100%; padding:12px 14px; border-radius:10px; border:1px solid #334155;
+  input { width:100%; padding:12px 14px; border-radius:10px; border:1px solid #334155;
           background:#0c121a; color:var(--text); font-size:1rem; }
   button { margin-top:14px; width:100%; padding:12px 16px; border:0; border-radius:10px;
            background: linear-gradient(180deg, var(--accent), var(--accent2));
            color:white; font-weight:600; font-size:1rem; cursor:pointer; }
-  button.secondary { background:#243044; }
   button:disabled { opacity:.55; cursor:wait; }
-  .disk { border:1px solid #334155; border-radius:10px; padding:10px 12px; margin:8px 0; cursor:pointer; }
-  .disk.sel { outline:2px solid var(--accent); }
-  .disk.bad { opacity:.55; cursor:not-allowed; }
-  .tag { font-size:.75rem; color:var(--warn); }
   .msg { margin-top:14px; font-size:.9rem; min-height:1.2em; white-space:pre-wrap; }
   .msg.err { color:var(--err); } .msg.ok { color:var(--ok); }
   .foot { margin-top:16px; font-size:.75rem; color:var(--muted); line-height:1.4; }
-  pre { background:#0c121a; padding:10px; border-radius:8px; overflow:auto; font-size:.75rem; }
 </style>
 </head>
 <body>
 <main>
   <h1>nvidia-generic setup</h1>
-  <p class="lead">No Google account. Open this page as Guest for USB install, or after
-  NVMe boot (not Guest) to set <em>localuser@localhost</em>. Never use Chrome
-  “Create local account” → Next.</p>
-
-  <section id="install-sec">
-    <h2>Install to internal disk</h2>
-    <p class="lead">Runs on the live USB. Ubuntu is refused by filesystem UUID.
-    Type <code>erase DISKNAME</code> to confirm.</p>
-    <div id="disks"></div>
-    <label for="confirm">Confirm</label>
-    <input id="confirm" placeholder="erase nvme0n1" autocomplete="off"/>
-    <button type="button" class="secondary" id="dry">Dry-run</button>
-    <button type="button" id="install">Erase and install</button>
-    <pre id="install-out"></pre>
-  </section>
+  <p class="lead">No Google account. Set the password for
+  <em>localuser@localhost</em>. Disk install is done from the host.
+  Never use Chrome “Create local account” → Next.</p>
 
   <section id="acct-sec">
     <h2>Local password</h2>
     <p class="lead">Creates cryptohome for localuser@localhost (factor
-    <code>local-password</code>). Sign out of Guest first. USB vaults do not
-    transfer to NVMe — set this <em>after</em> install.</p>
+    <code>local-password</code>). If a Guest session is open, this page
+    signs it out, creates the vault, and returns to the login screen.</p>
     <label for="password">Password</label>
     <input id="password" type="password" autocomplete="new-password"/>
     <label for="password2">Confirm password</label>
@@ -100,29 +78,11 @@ PAGE = r"""<!DOCTYPE html>
   <p class="foot">http://127.0.0.1:17891/ — Gaia stays disabled.</p>
 </main>
 <script>
-let dst = '';
 const msg = document.getElementById('msg');
 function setMsg(ok, t) { msg.className = 'msg ' + (ok ? 'ok' : 'err'); msg.textContent = t; }
 async function load() {
   const r = await fetch('/api/status');
   const j = await r.json();
-  const box = document.getElementById('disks');
-  box.innerHTML = '';
-  (j.disks || []).forEach(d => {
-    const el = document.createElement('div');
-    el.className = 'disk' + (d.allowed ? '' : ' bad');
-    el.innerHTML = '<strong>/dev/' + d.name + '</strong> ' + d.size + ' ' + (d.model||'') +
-      (d.preferred ? ' <span class="tag">preferred</span>' : '') +
-      (d.warn ? ' <span class="tag">' + d.warn + '</span>' : '') +
-      '<div class="foot">' + (d.reason || '') + ' uuids: ' + (d.uuids||[]).join(', ') + '</div>';
-    if (d.allowed) el.onclick = () => {
-      dst = '/dev/' + d.name;
-      document.querySelectorAll('.disk').forEach(x => x.classList.remove('sel'));
-      el.classList.add('sel');
-      document.getElementById('confirm').placeholder = 'erase ' + d.name;
-    };
-    box.appendChild(el);
-  });
   if (j.done) setMsg(true, 'Account marker present: ' + (j.user || 'ok'));
 }
 async function post(url, body) {
@@ -131,24 +91,6 @@ async function post(url, body) {
   if (!r.ok) throw new Error(j.error || 'request failed');
   return j;
 }
-document.getElementById('dry').onclick = async () => {
-  setMsg(true, '');
-  try {
-    const j = await post('/api/install-dry-run', {dst});
-    document.getElementById('install-out').textContent = j.output || j.message || '';
-    setMsg(true, j.message || 'dry-run ok');
-  } catch (e) { setMsg(false, e.message); }
-};
-document.getElementById('install').onclick = async () => {
-  const confirm = document.getElementById('confirm').value.trim();
-  document.getElementById('install').disabled = true;
-  try {
-    const j = await post('/api/install', {dst, confirm});
-    document.getElementById('install-out').textContent = j.output || '';
-    setMsg(true, j.message || 'install finished — reboot from the internal disk');
-  } catch (e) { setMsg(false, e.message); }
-  finally { document.getElementById('install').disabled = false; }
-};
 document.getElementById('go').onclick = async () => {
   const password = document.getElementById('password').value;
   const password2 = document.getElementById('password2').value;
@@ -167,137 +109,55 @@ load().catch(e => setMsg(false, String(e)));
 """
 
 
-def _load_limits() -> dict[str, str]:
-    out: dict[str, str] = {}
-    for path in LIMITS_PATHS:
-        if not os.path.isfile(path):
-            continue
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip().strip('"')
-        break
-    return out
-
-
-LIMITS = _load_limits()
+def _log(msg: str) -> None:
+    line = f"{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} {msg}"
+    print(f"[local-account-setup] {msg}", flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        pass
 
 
 def _run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
-
-
-def root_disk_name() -> str:
-    src = _run(["findmnt", "-no", "SOURCE", "/"]).stdout.strip()
-    if not src:
-        return ""
-    pk = _run(["lsblk", "-no", "PKNAME", src]).stdout.strip().splitlines()
-    name = (pk[0] if pk else os.path.basename(src)).strip()
-    return name
-
-
-def is_live_usb() -> bool:
-    name = root_disk_name()
-    if not name:
-        return True
-    path = f"/sys/block/{name}/removable"
-    try:
-        return open(path, encoding="utf-8").read().strip() == "1"
-    except OSError:
-        return True
-
-
-def disk_uuids(name: str) -> list[str]:
-    out = _run(["lsblk", "-no", "UUID", f"/dev/{name}"]).stdout
-    return [u.strip() for u in out.splitlines() if u.strip()]
-
-
-def classify_disk(name: str, rm: str, uuids: list[str]) -> tuple[bool, str, bool, str]:
-    """allowed, reason, preferred, warn."""
-    ubuntu_root = LIMITS.get("UBUNTU_ROOT_FS_UUID", "")
-    ubuntu_esp = LIMITS.get("UBUNTU_ESP_FS_UUID", "")
-    install_uuid = LIMITS.get("INSTALL_TARGET_FS_UUID", "")
-    steam_uuid = LIMITS.get("STEAM_LIBRARY_FS_UUID", "")
-    live = root_disk_name()
-    if name == live:
-        return False, "live root disk", False, ""
-    if rm == "1":
-        return False, "removable", False, ""
-    if ubuntu_root and ubuntu_root in uuids:
-        return False, "Ubuntu root UUID", False, ""
-    if ubuntu_esp and ubuntu_esp in uuids:
-        return False, "Ubuntu ESP UUID", False, ""
-    warn = ""
-    if steam_uuid and steam_uuid in uuids:
-        warn = "Steam library disk — do not install here"
-    preferred = bool(install_uuid and install_uuid in uuids)
-    if name == "sda":
-        warn = (warn + "; " if warn else "") + "name sda (UUID checks still apply)"
-    return True, "ok", preferred, warn
-
-
-def list_disks() -> list[dict]:
-    proc = _run(["lsblk", "-dn", "-o", "NAME,SIZE,TYPE,TRAN,RM,MODEL"])
-    disks = []
-    for line in proc.stdout.splitlines():
-        parts = line.split(None, 5)
-        if len(parts) < 5:
-            continue
-        name, size, typ, tran, rm = parts[0], parts[1], parts[2], parts[3], parts[4]
-        model = parts[5] if len(parts) > 5 else ""
-        if typ != "disk":
-            continue
-        uuids = disk_uuids(name)
-        allowed, reason, preferred, warn = classify_disk(name, rm, uuids)
-        disks.append({
-            "name": name,
-            "size": size,
-            "tran": tran,
-            "rm": rm,
-            "model": model,
-            "uuids": uuids,
-            "allowed": allowed,
-            "reason": reason,
-            "preferred": preferred,
-            "warn": warn,
-        })
-    return disks
-
-
-def run_install(dst: str, dry_run: bool, confirm: str = "") -> str:
-    if not dst.startswith("/dev/") or not re.fullmatch(r"/dev/[a-z0-9]+", dst):
-        raise ValueError("invalid destination")
-    name = dst[5:]
-    if not os.path.isdir(f"/sys/block/{name}"):
-        raise ValueError(f"not a whole disk: {dst}")
-    allowed, reason, _, warn = classify_disk(
-        name,
-        open(f"/sys/block/{name}/removable", encoding="utf-8").read().strip(),
-        disk_uuids(name),
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
     )
-    if not allowed:
-        raise RuntimeError(f"refused {dst}: {reason}")
-    if warn and "Steam library" in warn and not dry_run:
-        raise RuntimeError(warn)
-    if not os.path.isfile(INSTALLER):
-        raise RuntimeError(f"missing {INSTALLER}")
-    if not dry_run:
-        expect = f"erase {name}"
-        if confirm.strip() != expect:
-            raise ValueError(f'type "{expect}" to confirm')
-    cmd = [INSTALLER, "--dst", dst]
-    if dry_run:
-        cmd.append("--dry-run")
-    else:
-        cmd.append("--yes")
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=3600)
-    text = ((proc.stdout or "") + (proc.stderr or "")).strip()
-    if proc.returncode != 0:
-        raise RuntimeError(text or f"installer exit {proc.returncode}")
-    return text
+
+
+def vault_mounted() -> bool:
+    proc = _run(["cryptohome", "--action=is_mounted"])
+    text = (proc.stdout or "").strip().lower()
+    return text == "true" or text.endswith("\ntrue") or text.splitlines()[-1:] == ["true"]
+
+
+def ui_running() -> bool:
+    proc = _run(["status", "ui"], timeout=10)
+    return "start/running" in ((proc.stdout or "") + (proc.stderr or ""))
+
+
+def restore_ui() -> None:
+    if ui_running():
+        return
+    _log("starting ui")
+    _run(["start", "ui"], timeout=30)
+
+
+def release_guest_session() -> None:
+    if not vault_mounted():
+        _log("no mounted vault; leaving ui running")
+        return
+    _log("mounted vault present; stopping ui so Guest can unmount")
+    _run(["stop", "ui"], timeout=20)
+    _run(["cryptohome", "--action=unmount"], timeout=20)
 
 
 def create_account(password: str) -> str:
@@ -305,47 +165,65 @@ def create_account(password: str) -> str:
         raise RuntimeError(f"missing {HELPER}")
     if not password:
         raise ValueError("password required")
-    proc = subprocess.run(
-        [
-            HELPER,
-            "--force-remove",
-            "--user",
-            FIXED_USER,
-            "--password",
-            password,
-            "--key-label",
-            KEY_LABEL,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stdout or "") + (proc.stderr or "")
-        raise RuntimeError(detail.strip() or f"helper exit {proc.returncode}")
-    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
-    with open(MARKER, "w", encoding="utf-8") as fh:
-        fh.write(FIXED_USER + "\n")
-    gaia_note = ""
-    gaia = GAIA_HELPER
-    if not os.path.isfile(gaia):
-        gaia = "/usr/sbin/scripts/disable-gaia-after-local-account.sh"
-    if os.path.isfile(gaia):
-        gproc = subprocess.run(
-            [gaia, FIXED_USER],
+    _log("create requested for " + FIXED_USER)
+    try:
+        release_guest_session()
+        proc = subprocess.run(
+            [
+                HELPER,
+                "--force-remove",
+                "--user",
+                FIXED_USER,
+                "--password",
+                password,
+                "--key-label",
+                KEY_LABEL,
+            ],
             capture_output=True,
             text=True,
             check=False,
-            timeout=120,
+            timeout=180,
+            stdin=subprocess.DEVNULL,
         )
-        if gproc.returncode != 0:
-            gaia_note = " (WARN: disable-gaia helper failed — run disable-gaia-after-local-account)"
-        else:
-            gaia_note = " Gaia disabled; login UI restarted."
-    return (
-        f"Created {FIXED_USER} (label {KEY_LABEL}).{gaia_note} "
-        "Sign in on that pod. Do not click Create local account → Next."
-    )
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        if proc.returncode != 0:
+            _log("create failed: " + (detail or f"helper exit {proc.returncode}"))
+            raise RuntimeError(detail or f"helper exit {proc.returncode}")
+        try:
+            os.makedirs(os.path.dirname(MARKER), exist_ok=True)
+            with open(MARKER, "w", encoding="utf-8") as fh:
+                fh.write(FIXED_USER + "\n")
+        except OSError as exc:
+            _log(f"marker write failed: {exc}")
+        gaia_note = ""
+        gaia = GAIA_HELPER
+        if not os.path.isfile(gaia):
+            gaia = "/usr/sbin/scripts/disable-gaia-after-local-account.sh"
+        if os.path.isfile(gaia):
+            gproc = subprocess.run(
+                [gaia, FIXED_USER],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+                stdin=subprocess.DEVNULL,
+            )
+            if gproc.returncode != 0:
+                gaia_note = " (WARN: disable-gaia helper failed — run disable-gaia-after-local-account)"
+                _log("disable-gaia failed: " + ((gproc.stdout or "") + (gproc.stderr or "")).strip())
+            else:
+                gaia_note = " Gaia disabled; login UI restarted."
+        _log("create succeeded for " + FIXED_USER)
+        return (
+            f"Created {FIXED_USER} (label {KEY_LABEL}).{gaia_note} "
+            "Sign in on that pod. Do not click Create local account → Next."
+        )
+    finally:
+        restore_ui()
+        try:
+            os.sync()
+        except AttributeError:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -374,12 +252,9 @@ class Handler(BaseHTTPRequestHandler):
                     user = fh.read().strip()
             self._json_ok({
                 "helper": os.path.isfile(HELPER),
-                "installer": os.path.isfile(INSTALLER),
                 "done": os.path.isfile(MARKER),
                 "user": user,
-                "live_usb": is_live_usb(),
-                "root_disk": root_disk_name(),
-                "disks": list_disks(),
+                "mounted": vault_mounted(),
             })
             return
         self._send(404, b"not found\n", "text/plain; charset=utf-8")
@@ -398,22 +273,8 @@ class Handler(BaseHTTPRequestHandler):
                 message = create_account(str(obj.get("password", "")))
                 self._json_ok({"ok": True, "message": message, "user": FIXED_USER})
                 return
-            if path == "/api/install-dry-run":
-                out = run_install(str(obj.get("dst", "")), dry_run=True)
-                self._json_ok({"ok": True, "message": "dry-run ok", "output": out})
-                return
-            if path == "/api/install":
-                out = run_install(
-                    str(obj.get("dst", "")),
-                    dry_run=False,
-                    confirm=str(obj.get("confirm", "")),
-                )
-                self._json_ok({
-                    "ok": True,
-                    "message": "Install finished. Reboot from the internal disk, then set the password here.",
-                    "output": out,
-                })
-                return
+            if path in ("/api/install", "/api/install-dry-run"):
+                raise RuntimeError("install-to-disk is disabled; write the image from the host")
             raise ValueError("unknown endpoint")
         except Exception as exc:  # pylint: disable=broad-except
             self._json_ok({"ok": False, "error": str(exc)}, code=400)
@@ -421,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     print(f"[local-account-setup] http://{HOST}:{PORT}/", flush=True)
-    print("[local-account-setup] Guest OK for install; sign out of Guest before password.", flush=True)
+    print("[local-account-setup] local password UI; host-side disk install only.", flush=True)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     httpd.serve_forever()
     return 0

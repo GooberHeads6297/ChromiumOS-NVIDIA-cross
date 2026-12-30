@@ -1,0 +1,22 @@
+# Copy this file to safety/machine.local.conf and fill in YOUR disk serials.
+# machine.local.conf stays on this machine. Do not commit it.
+#
+# Find serials on Windows:
+#   Get-Disk | Select-Object Number, FriendlyName, SerialNumber, IsBoot, IsSystem
+# Find serials on Ubuntu:
+#   lsblk -o NAME,SIZE,MODEL,SERIAL,TYPE
+#
+# Normalize by keeping letters and digits only. The install scripts do that too.
+
+INSTALL_TARGET_SERIAL=""
+INSTALL_TARGET_UNIQUE_ID=""
+INSTALL_TARGET_VOLUME_GUID=""
+
+# Space-separated serials that must never be written.
+FORBIDDEN_DISK_SERIALS=""
+WINDOWS_BOOT_SERIAL=""
+WINDOWS_SYSTEM_SERIAL=""
+DATA_DISK_SERIAL=""
+
+# Optional. Drive letters that must never be the install target on this host.
+PROTECTED_DRIVE_LETTERS=""

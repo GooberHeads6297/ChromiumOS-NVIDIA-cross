@@ -256,9 +256,11 @@ stage_link() {
     fi
 
     # minigbm's nvidia-drm backend is owned by the overlay ebuild
-    # media-libs/minigbm-0.0.1-r810, not by a git-apply here: a non-cros_workon
+    # media-libs/minigbm-0.0.1-r823, not by a git-apply here: a non-cros_workon
     # emerge builds CROS_WORKON_TREE and silently ignores a dirty
     # src/platform/minigbm, which is how stock minigbm reached a flashed image.
+    # The overlay revision must stay ahead of the tree ebuild (r822 as of this
+    # checkout); r810 lost that race and the image shipped without nvidia-drm.
     local mg_patch="${REPO_ROOT}/patches/minigbm/0001-add-nvidia-drm-dumb-backend.patch"
     local mg_ebuild_patch="${REPO_ROOT}/overlay/overlay-nvidia-generic/media-libs/minigbm/files/0001-add-nvidia-drm-dumb-backend.patch"
     if [ "$BOARD" != "amd64-generic" ]; then
@@ -267,12 +269,14 @@ stage_link() {
         elif ! cmp -s "$mg_patch" "$mg_ebuild_patch"; then
             warn "patches/minigbm/ and the overlay copy differ; the ebuild one is what builds."
         else
-            log "minigbm nvidia-drm backend ships via media-libs/minigbm-0.0.1-r810"
+            log "minigbm nvidia-drm backend ships via media-libs/minigbm-0.0.1-r823"
         fi
     fi
 
     # login_manager: de-Google first boot + always honour chrome_dev.conf.
-    # Applied to platform2 like minigbm so emerge chromeos-login picks it up.
+    # Applied to platform2 for workon builds. A non-cros_workon emerge ignores
+    # that dirty tree, so overlay chromeos-login-0.0.2-r6184 also applies the
+    # same patch from FILESDIR.
     # Do not pass --load-extension at login (OOBE crash / powerwash).
     local lm_src="${CROS_CHECKOUT}/src/platform2"
     local lm_patch="${REPO_ROOT}/patches/login_manager/nvidia-generic-local-accounts.patch"
@@ -288,6 +292,20 @@ stage_link() {
         fi
     elif [ "$BOARD" != "amd64-generic" ]; then
         warn "platform2/login_manager not found; skipping local-account patch"
+    fi
+
+    # crosh sudo: keep new_privs and force --system-developer-mode on this GRUB board.
+    local lm_crosh_patch="${REPO_ROOT}/patches/login_manager/nvidia-generic-crosh-sudo.patch"
+    if [ "$BOARD" != "amd64-generic" ] && [ -d "${lm_src}/login_manager" ] && [ -f "$lm_crosh_patch" ]; then
+        if git -C "$lm_src" apply --check "$lm_crosh_patch" 2>/dev/null; then
+            log "applying login_manager crosh-sudo patch"
+            git -C "$lm_src" apply "$lm_crosh_patch"
+        elif git -C "$lm_src" apply --reverse --check "$lm_crosh_patch" 2>/dev/null; then
+            log "login_manager crosh-sudo patch already applied"
+        else
+            warn "login_manager crosh-sudo patch does not apply cleanly against ${lm_src}/login_manager."
+            warn "Rebase patches/login_manager/nvidia-generic-crosh-sudo.patch before continuing."
+        fi
     fi
 
     # chromeos-chrome: prefer a *connected* nvidia-drm card over amdgpu CRTCs.
@@ -404,6 +422,26 @@ stage_image() {
     # an out-of-tree kernel module and to iterate on the graphics stack.
     # A test image also accepts SSH (password test0000), which is how we retrieve logs
     # when the display path is broken.
+    # Prefer this board's disk layout when the overlay ships one. nvidia-generic
+    # masters amd64-generic, and the image builder otherwise keeps the inherited
+    # amd64-generic layout: 2 GiB ext2 ROOT-A. WSL cannot write xattrs on ext2,
+    # and the NVIDIA payload fills that 2 GiB partition.
+    local layout_src="${REPO_ROOT}/overlay/overlay-${BOARD}/scripts/disk_layout.json"
+    local layout_dst="${CROS_CHECKOUT}/src/overlays/overlay-${BOARD}/scripts/disk_layout.json"
+    if [ "$BOARD" != "amd64-generic" ] && [ -f "$layout_src" ]; then
+        mkdir -p "$(dirname "$layout_dst")"
+        cp -f "$layout_src" "$layout_dst"
+        export DISK_LAYOUT_PATH="${CHROOT_SOURCE_ROOT}/src/overlays/overlay-${BOARD}/scripts/disk_layout.json"
+        log "using board disk layout ${DISK_LAYOUT_PATH}"
+    fi
+    # Generic boards have no Omaha APPID. Chromite allowlists amd64-generic for
+    # DLC generation; nvidia-generic needs the same treatment or build-image dies
+    # in build_dlc after the rootfs is already populated.
+    local dlc_lib="${CROS_CHECKOUT}/chromite/lib/dlc_lib.py"
+    if [ "$BOARD" = "nvidia-generic" ] && [ -f "$dlc_lib" ] && ! grep -q '"nvidia-generic"' "$dlc_lib"; then
+        log "allowlisting nvidia-generic for DLC generation in chromite"
+        sed -i 's/"galaxy",/"galaxy",\n    "nvidia-generic",/' "$dlc_lib"
+    fi
     cros_cmd build-image --board="$BOARD" --no-enable-rootfs-verification "$IMAGE_TYPE" || \
         die "build-image failed for ${BOARD}.
 

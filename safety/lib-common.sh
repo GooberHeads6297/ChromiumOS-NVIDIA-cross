@@ -31,9 +31,14 @@ banner() {
 
 load_limits() {
     local conf="${SAFETY_DIR}/limits.conf"
+    local local_conf="${SAFETY_DIR}/machine.local.conf"
     [ -r "$conf" ] || die "cannot read ${conf}"
     # shellcheck source=/dev/null
     . "$conf"
+    if [ -r "$local_conf" ]; then
+        # shellcheck source=/dev/null
+        . "$local_conf"
+    fi
     : "${GPU_PCI_ADDR:?limits.conf missing GPU_PCI_ADDR}"
     : "${TEMP_CRITICAL:?limits.conf missing TEMP_CRITICAL}"
 }

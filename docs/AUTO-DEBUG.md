@@ -24,7 +24,7 @@ good — it is not a failure by itself.
 ChromiumOS disk idle under Ubuntu (typically `/dev/nvme1n1`):
 
 ```bash
-cd "/home/gooberheads/CodeEnv/NVIDIA cross ChromeOS"
+cd /path/to/ChromeOS
 
 # Install scripts + GBM/EGL shims + Upstart job, then arm one-shot flag
 sudo ./tools/arm-nvidia-auto-debug.sh /dev/nvme1n1

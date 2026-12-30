@@ -1,0 +1,41 @@
+diff --git a/login_manager/subprocess.cc b/login_manager/subprocess.cc
+--- a/login_manager/subprocess.cc
++++ b/login_manager/subprocess.cc
+@@ -50,11 +50,6 @@
+   return !!USE_ENABLE_CROSH_SUDO;
+ }
+ 
+-// Returns true if the system is in Developer mode.
+-bool IsDevMode() {
+-  return VbGetSystemPropertyInt("cros_debug") == 1;
+-}
+-
+ }  // anonymous namespace
+ 
+ Subprocess::Subprocess(std::optional<uid_t> uid, SystemUtils* system_utils)
+@@ -142,7 +137,10 @@
+   // Set no_new_privs if configured and the system is in Verified mode. We
+   // don’t set this if we’re in Dev and ShouldEnableCroshSudo is set, because
+   // the user will need new_privs for sudo commands.
+-  if (ShouldApplyNoNewPrivs() && !(IsDevMode() && ShouldEnableCroshSudo())) {
++  // nvidia-generic: GRUB ChromiumOS can report cros_debug inconsistently, and
++  // this board enables crosh sudo for local GPU testing. Keep new_privs
++  // whenever login_enable_crosh_sudo is set.
++  if (ShouldApplyNoNewPrivs() && !ShouldEnableCroshSudo()) {
+     minijail_no_new_privs(j.get());
+   }
+ 
+diff --git a/login_manager/chrome_setup.cc b/login_manager/chrome_setup.cc
+--- a/login_manager/chrome_setup.cc
++++ b/login_manager/chrome_setup.cc
+@@ -553,6 +553,10 @@
+   builder.AddArg("--oobe-skip-to-login");
+   builder.AddArg("--disable-gaia-services");
+   builder.AddArg("--allow-failed-policy-fetch-for-test");
++  // nvidia-generic: crosh shell + unaffiliated local user. GRUB installs are
++  // not ChromeOS firmware devices, so force the developer-mode Chrome bit
++  // even when crossystem cros_debug is missing.
++  builder.AddArg("--system-developer-mode");
+ 
+   // Apply any modifications requested by the developer.
+   // Always apply chrome_dev.conf so offline/local-account flags work even when

@@ -45,7 +45,8 @@ index 27eea5ab9d47c..5b02fde88f1e4 100644
 +    if (!connector) {
 +      continue;
 +    }
-+    if (connector->connection == DRM_MODE_CONNECTED) {
++    if (connector->connection == DRM_MODE_CONNECTED ||
++        connector->count_modes > 0) {
 +      connected = true;
 +    }
 +    drmModeFreeConnector(connector);

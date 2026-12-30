@@ -102,7 +102,7 @@ if [ "$MG_FOUND" -eq 1 ]; then
   if grep -aF 'nvidia-drm' "$MG_SO" >/dev/null; then
     printf '  [ OK ]  libminigbm contains nvidia-drm backend\n'
   else
-    printf '  [FAIL]  libminigbm missing nvidia-drm (stock r809, not overlay r810)\n'
+    printf '  [FAIL]  libminigbm missing nvidia-drm (stock minigbm, not overlay r823)\n'
     FAIL=$(( FAIL + 1 ))
   fi
 else

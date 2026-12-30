@@ -99,8 +99,10 @@ USE="${USE} fbconsole vtconsole"
 # flags here (openFyde PC boards do the same) so a parent-profile change cannot silently
 # re-enable the hardware TPM path and break vault mounts on this machine.
 #
-# Do NOT enable tpm2_simulator_deprecated / tpm_insecure_fallback unless diagnosis shows
-# the modern simulator stack is insufficient — those are the older openFyde lockbox path.
+# Do NOT enable tpm2_simulator_deprecated unless diagnosis shows the modern
+# simulator stack is insufficient. Password vaults on this board skip PinWeaver
+# in the cryptohome overlay: the hardware TPM reports PinWeaver support, then
+# InsertCredential fails and AddAuthFactor cannot persist the local account.
 USE="${USE} -tpm_dynamic -tpm tpm2 tpm2_simulator tpm2_simulator_manufacturer"
 USE="${USE} vtpm_proxy"
 

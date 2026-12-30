@@ -17,3 +17,6 @@
 # Offline password pod for localuser@localhost (AuthFactor label local-password).
 # Without this, UNKNOWN OAuthTokenStatus forces Google verification UI.
 --skip-force-online-signin-for-testing
+# Unaffiliated local users need the developer-mode Chrome bit for crosh shell.
+--system-developer-mode
+--enable-features=ExoPointerLock,ExoOrdinalMotion
