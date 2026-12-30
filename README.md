@@ -108,13 +108,13 @@ into an Xwayland window that Sommelier places on the ChromeOS desktop.
 ```mermaid
 flowchart TD
   rtx["RTX 4070 Ti SUPER"]
-  mods["NVIDIA open modules 595.91.07"]
-  drm["nvidia-drm modeset"]
-  ash["ChromeOS Ash desktop"]
-  nodes["/dev/nvidia* and /dev/dri"]
-  libs["Matching NVIDIA userspace 595.91.07"]
-  ctr["Debian Steam container"]
-  apps["Steam, Proton, Minecraft"]
+  mods["NVIDIA open modules"]
+  drm["nvidia-drm"]
+  ash["Ash desktop"]
+  nodes["GPU device nodes"]
+  libs["NVIDIA userspace"]
+  ctr["Steam container"]
+  apps["Steam and games"]
   xwl["Xwayland"]
   som["Sommelier"]
 
